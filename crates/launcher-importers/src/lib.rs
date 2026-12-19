@@ -1,5 +1,6 @@
 pub mod epic;
 pub mod gog;
+pub mod heroic_lutris;
 pub mod steam;
 
 use launcher_domain::{Game, GamePalette};
@@ -193,5 +194,22 @@ mod tests {
         let gg = gog::parse_gog_info(gog_raw, Path::new("/games/Cyberpunk")).expect("gog parsed");
         assert_eq!(gg.dedup_key, "gog:1423049311");
         assert_eq!(gg.executable_rel.as_deref(), Some("bin/x64/Cyberpunk2077.exe"));
+
+        let heroic_raw = r#"{
+            "Sugar": {
+                "title": "Outer Wilds",
+                "install_path": "/home/user/Games/Heroic/OuterWilds",
+                "executable": "OuterWilds.exe",
+                "install_size": 8400000000
+            }
+        }"#;
+        let hg = heroic_lutris::parse_heroic_installed_json(heroic_raw);
+        assert_eq!(hg.len(), 1);
+        assert_eq!(hg[0].origin, "Heroic");
+
+        let lutris_yml = "name: Celeste\ngame:\n  exe: /games/celeste/Celeste.bin.x86_64\n  working_dir: /games/celeste\n";
+        let lg = heroic_lutris::parse_lutris_game_yaml(lutris_yml, "celeste").expect("lutris parsed");
+        assert_eq!(lg.title, "Celeste");
+        assert_eq!(lg.origin, "Lutris");
     }
 }

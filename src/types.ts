@@ -1,6 +1,6 @@
 export type ThemeId = "glass-dusk" | "steam-classic" | "hearth-dark";
 export type PerformanceTier = "full" | "balanced" | "low";
-export type RouteId = "home" | "library" | "sources" | "downloads" | "extensions";
+export type RouteId = "home" | "library" | "sources" | "downloads" | "extensions" | "settings";
 
 export interface GamePalette {
   accent: string;

@@ -11,6 +11,7 @@ members = [
     "crates/launcher-metadata",
     "crates/launcher-downloads",
     "crates/launcher-plugins",
+    "crates/launcher-pkg-cli",
     "src-tauri",
 ]
 

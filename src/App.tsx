@@ -10,6 +10,7 @@ import {
   Palette,
   PanelLeft,
   Search,
+  Settings,
   Sparkles,
 } from "lucide-react";
 import { BigPictureOverlay } from "./components/BigPictureOverlay";
@@ -19,6 +20,7 @@ import { DownloadsPage } from "./pages/DownloadsPage";
 import { ExtensionsPage } from "./pages/ExtensionsPage";
 import { HomePage } from "./pages/HomePage";
 import { LibraryPage } from "./pages/LibraryPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import { SourcesPage } from "./pages/SourcesPage";
 import { useLauncherStore } from "./stores/useLauncherStore";
 
@@ -164,6 +166,13 @@ export const App: React.FC = () => {
               <Palette size={14} />
             </button>
             <button
+              className={`tb-btn ${route === "settings" ? "active" : ""}`}
+              title="Settings"
+              onClick={() => setRoute("settings")}
+            >
+              <Settings size={14} />
+            </button>
+            <button
               className={`tb-btn ${bpOpen ? "active" : ""}`}
               title="Big Picture Mode"
               onClick={() => setBpOpen(!bpOpen)}
@@ -271,6 +280,7 @@ export const App: React.FC = () => {
           {route === "sources" && <SourcesPage />}
           {route === "downloads" && <DownloadsPage />}
           {route === "extensions" && <ExtensionsPage />}
+          {route === "settings" && <SettingsPage />}
         </main>
 
         <footer data-slot="status-bar">
