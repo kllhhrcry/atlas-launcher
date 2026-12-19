@@ -1,10 +1,15 @@
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useLauncherStore } from "../stores/useLauncherStore";
 
 export const DownloadsPage: React.FC = () => {
   const downloads = useLauncherStore((s) => s.downloads);
   const games = useLauncherStore((s) => s.games);
   const toggleDownload = useLauncherStore((s) => s.toggleDownload);
+  const startRealDownload = useLauncherStore((s) => s.startRealDownload);
+  const showToast = useLauncherStore((s) => s.showToast);
+  const [urlInput, setUrlInput] = useState("");
+  const [shaInput, setShaInput] = useState("");
+  const [targetGameId, setTargetGameId] = useState("hollow-knight");
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const netRef = useRef<number[]>(Array.from({ length: 42 }, (_, i) => 22 + Math.sin(i * 0.35) * 9));
   const diskRef = useRef<number[]>(Array.from({ length: 42 }, (_, i) => 30 + Math.cos(i * 0.28) * 10));
@@ -80,6 +85,55 @@ export const DownloadsPage: React.FC = () => {
             </div>
           </div>
           <canvas id="dl-canvas" ref={canvasRef} />
+        </div>
+
+        <div className="surface-block anim-in" style={{ marginBottom: 14, gap: 8 }}>
+          <div className="block-title">
+            <strong style={{ color: "var(--fg-1)" }}>Direct Background HTTPS / .zip Worker</strong>
+            <span className="mono" style={{ fontSize: 11, color: "var(--fg-3)" }}>
+              HTTP Range resume · SHA-256 verify · Zip-Slip safe extract
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <select
+              value={targetGameId}
+              onChange={(e) => setTargetGameId(e.target.value)}
+              style={{ background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "6px 8px", fontSize: 12 }}
+            >
+              {games.map((g) => (
+                <option key={g.id} value={g.id}>{g.title}</option>
+              ))}
+            </select>
+            <input
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="https://example.org/release.zip"
+              style={{ flex: 1, minWidth: 220, background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "6px 10px", fontSize: 12 }}
+            />
+            <input
+              value={shaInput}
+              onChange={(e) => setShaInput(e.target.value)}
+              placeholder="Optional SHA-256 hex"
+              style={{ width: 180, background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "6px 10px", fontSize: 12 }}
+            />
+            <button
+              className="btn-accent"
+              onClick={async () => {
+                const url = urlInput.trim();
+                if (!url) return showToast("Enter an http:// or https:// URL first");
+                const g = games.find((x) => x.id === targetGameId);
+                try {
+                  await startRealDownload(targetGameId, g?.title ?? targetGameId, url, shaInput);
+                  setUrlInput("");
+                  setShaInput("");
+                } catch (e) {
+                  showToast(String(e));
+                }
+              }}
+            >
+              Start Download
+            </button>
+          </div>
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>

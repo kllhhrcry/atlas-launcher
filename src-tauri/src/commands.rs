@@ -1,14 +1,18 @@
 use launcher_boost::{BoostState, GameBooster};
 use launcher_db::Database;
 use launcher_domain::{AppSettings, Game, GamePalette, SanitizedCss, SourceFeed, ThemeManifest};
-use launcher_downloads::{DownloadManager, TransferProtocol, TransferRequest, TransferSnapshot};
+use launcher_downloads::{
+    DownloadManager, TransferProtocol, TransferRequest, TransferSnapshot, TransferState,
+};
+use launcher_launch::runner::{build_launch_spec, RunnerKind};
+use launcher_launch::storage::safe_uninstall_game_dir;
 use launcher_launch::ProcessTracker;
 use launcher_metadata::providers::MetadataPatch;
 use launcher_plugins::{PluginManifest, PluginSandbox};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct AppState {
     pub db: Arc<Database>,
@@ -196,6 +200,134 @@ pub fn engage_game_boost(state: State<'_, AppState>, game_id: String) -> BoostSt
 #[tauri::command]
 pub fn disengage_game_boost(state: State<'_, AppState>) -> BoostState {
     state.booster.disengage()
+}
+
+#[tauri::command]
+pub fn start_http_download(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    game_id: String,
+    title: String,
+    url: String,
+    expected_sha256: Option<String>,
+) -> Result<TransferSnapshot, String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http:// and https:// URLs are allowed for direct downloads".into());
+    }
+    let safe_game_id: String = game_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if safe_game_id.is_empty() {
+        return Err("Invalid game_id".into());
+    }
+    let games_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("games");
+    let dest_dir = games_root.join(&safe_game_id);
+
+    let db_clone = Arc::clone(&state.db);
+    let app_clone = app.clone();
+    let snap = state.downloads.start_http_download(
+        TransferRequest {
+            id,
+            game_id: safe_game_id,
+            title,
+            protocol: TransferProtocol::Https,
+            uri: url,
+            destination_dir: dest_dir,
+            expected_sha256,
+        },
+        Arc::new(move |ev| {
+            if ev.state == TransferState::Completed {
+                let _ = db_clone.set_installed(&ev.game_id, true);
+            }
+            let _ = app_clone.emit("atlas://download-progress", &ev);
+        }),
+    );
+    Ok(snap)
+}
+
+#[tauri::command]
+pub fn launch_game_process(
+    state: State<'_, AppState>,
+    game_id: String,
+    executable: String,
+    args: Vec<String>,
+    runner: Option<String>,
+    boost: Option<bool>,
+) -> Result<u32, String> {
+    let exe_path = PathBuf::from(&executable);
+    let working_dir = exe_path.parent().map(PathBuf::from);
+    let prefix_str = working_dir
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".".into());
+    let runner_kind = match runner.as_deref() {
+        Some("umu-proton") => RunnerKind::UmuProton {
+            proton_path: "GE-Proton".into(),
+            prefix_dir: prefix_str,
+            umu_game_id: Some(game_id.clone()),
+        },
+        Some("wine") => RunnerKind::Wine {
+            wine_binary: "wine".into(),
+            prefix_dir: prefix_str,
+        },
+        _ => RunnerKind::Native,
+    };
+    let spec = build_launch_spec(&executable, &args, working_dir, &runner_kind);
+    let pid = state
+        .tracker
+        .launch(&game_id, &spec)
+        .map_err(|e| e.to_string())?;
+    if boost.unwrap_or(true) {
+        state.booster.engage(&game_id, Some(pid));
+    }
+    Ok(pid)
+}
+
+#[tauri::command]
+pub fn stop_game_process(state: State<'_, AppState>, game_id: String) -> Result<u64, String> {
+    let summary = state
+        .tracker
+        .stop(&game_id)
+        .map_err(|e| e.to_string())?;
+    state.booster.disengage();
+    if summary.elapsed_seconds > 0 {
+        let _ = state
+            .db
+            .add_playtime_seconds(&game_id, summary.elapsed_seconds);
+    }
+    Ok(summary.elapsed_seconds)
+}
+
+#[tauri::command]
+pub fn safe_uninstall_game(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<bool, String> {
+    let safe_game_id: String = game_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    let games_root = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("games");
+    let target_dir = games_root.join(&safe_game_id);
+    if target_dir.exists() {
+        safe_uninstall_game_dir(&games_root, &target_dir).map_err(|e| e.to_string())?;
+    }
+    state
+        .db
+        .set_installed(&safe_game_id, false)
+        .map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]

@@ -47,12 +47,22 @@ export const App: React.FC = () => {
   const setCmdOpen = useLauncherStore((s) => s.setCmdOpen);
   const setBpOpen = useLauncherStore((s) => s.setBpOpen);
   const tickDownloads = useLauncherStore((s) => s.tickDownloads);
+  const applyTransferEvent = useLauncherStore((s) => s.applyTransferEvent);
+  const handleGameExited = useLauncherStore((s) => s.handleGameExited);
   const scanLocalLibraries = useLauncherStore((s) => s.scanLocalLibraries);
   const showToast = useLauncherStore((s) => s.showToast);
 
   useEffect(() => {
     void hydrate();
-  }, [hydrate]);
+    let cleanup = () => {};
+    void import("./lib/ipc").then(({ ipc }) => {
+      cleanup = ipc.subscribeRuntimeEvents({
+        onDownloadProgress: applyTransferEvent,
+        onGameExited: (ev) => handleGameExited(ev.gameId, ev.elapsedSeconds),
+      });
+    });
+    return () => cleanup();
+  }, [hydrate, applyTransferEvent, handleGameExited]);
 
   useEffect(() => {
     const id = setInterval(tickDownloads, 1000);

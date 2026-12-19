@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { X } from "lucide-react";
+import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
 import type { Game } from "../types";
 
@@ -10,6 +11,7 @@ interface Props {
 
 export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
   const showToast = useLauncherStore((s) => s.showToast);
+  const safeUninstall = useLauncherStore((s) => s.safeUninstall);
   const [exePath, setExePath] = useState("");
   const [launchArgs, setLaunchArgs] = useState("");
   const [runner, setRunner] = useState("auto");
@@ -72,15 +74,42 @@ export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
             <button
               className="btn-subtle"
               style={{ color: "#ff9b9b", borderColor: "rgba(222,86,86,0.4)" }}
-              onClick={() => {
-                showToast(`Safe uninstall verified (.atlas-managed check) for ${game.title}`);
-                onClose();
+              onClick={async () => {
+                try {
+                  await safeUninstall(game.id);
+                  onClose();
+                } catch (e) {
+                  showToast(String(e));
+                }
               }}
             >
               Safe Uninstall
             </button>
             <div style={{ display: "flex", gap: 8 }}>
               <button className="btn-subtle" onClick={onClose}>Cancel</button>
+              {exePath.trim() && (
+                <button
+                  className="btn-subtle"
+                  onClick={async () => {
+                    try {
+                      const args = launchArgs.trim() ? launchArgs.trim().split(/\s+/) : [];
+                      const pid = await ipc.launchGameProcess({
+                        gameId: game.id,
+                        executable: exePath.trim(),
+                        args,
+                        runner,
+                        boost: boostOnLaunch,
+                      });
+                      showToast(`Spawned ${game.title} (PID ${pid}) with Game Boost ${boostOnLaunch ? "ON" : "OFF"}`);
+                      onClose();
+                    } catch (e) {
+                      showToast(String(e));
+                    }
+                  }}
+                >
+                  Launch Now
+                </button>
+              )}
               <button
                 className="btn-accent"
                 onClick={() => {

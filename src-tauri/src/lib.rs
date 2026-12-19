@@ -7,8 +7,17 @@ use launcher_db::Database;
 use launcher_downloads::DownloadManager;
 use launcher_launch::ProcessTracker;
 use launcher_plugins::PluginSandbox;
+use serde::Serialize;
 use std::sync::Arc;
-use tauri::Manager;
+use std::time::Duration;
+use tauri::{Emitter, Manager};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameExitedEvent {
+    game_id: String,
+    elapsed_seconds: u64,
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -30,12 +39,43 @@ pub fn run() {
 
             let sandbox = PluginSandbox::new().expect("failed to initialize Wasmtime sandbox");
 
+            let db_arc = Arc::new(db);
+            let tracker_arc = Arc::new(ProcessTracker::new());
+            let booster_arc = Arc::new(GameBooster::new());
+
+            // Lightweight 2s process reaper: commits playtime to SQLite, disengages Game Boost,
+            // and notifies the React UI via `atlas://game-exited` whenever a child process closes.
+            {
+                let db_bg = Arc::clone(&db_arc);
+                let tracker_bg = Arc::clone(&tracker_arc);
+                let booster_bg = Arc::clone(&booster_arc);
+                let app_handle = app.handle().clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_secs(2));
+                    let exited = tracker_bg.poll_exited();
+                    for summary in exited {
+                        booster_bg.disengage();
+                        if summary.elapsed_seconds > 0 {
+                            let _ = db_bg
+                                .add_playtime_seconds(&summary.game_id, summary.elapsed_seconds);
+                        }
+                        let _ = app_handle.emit(
+                            "atlas://game-exited",
+                            GameExitedEvent {
+                                game_id: summary.game_id,
+                                elapsed_seconds: summary.elapsed_seconds,
+                            },
+                        );
+                    }
+                });
+            }
+
             app.manage(AppState {
-                db: Arc::new(db),
-                tracker: Arc::new(ProcessTracker::new()),
+                db: db_arc,
+                tracker: tracker_arc,
                 sandbox: Arc::new(sandbox),
                 downloads: Arc::new(DownloadManager::new()),
-                booster: Arc::new(GameBooster::new()),
+                booster: booster_arc,
             });
             Ok(())
         })
@@ -54,6 +94,10 @@ pub fn run() {
             commands::set_boost_enabled,
             commands::engage_game_boost,
             commands::disengage_game_boost,
+            commands::start_http_download,
+            commands::launch_game_process,
+            commands::stop_game_process,
+            commands::safe_uninstall_game,
             commands::enqueue_transfer,
             commands::list_transfers,
             commands::pause_transfer,

@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { DEFAULT_SETTINGS, FALLBACK_GAMES, FALLBACK_SOURCES, FALLBACK_THEMES, INITIAL_DOWNLOADS } from "../lib/demoData";
-import { ipc } from "../lib/ipc";
+import { ipc, type RustTransferSnapshot } from "../lib/ipc";
 import type { AppSettings, DownloadItem, Game, PluginManifest, RouteId, SourceFeed, ThemeManifest } from "../types";
 
 interface LauncherStore {
@@ -35,6 +35,10 @@ interface LauncherStore {
   toggleRun: (gameId: string) => void;
   toggleFavorite: (gameId: string) => Promise<void>;
   queueDownload: (gameId: string, protocol: "HTTPS" | "Torrent") => Promise<void>;
+  startRealDownload: (gameId: string, title: string, url: string, expectedSha256?: string) => Promise<void>;
+  applyTransferEvent: (snap: RustTransferSnapshot) => void;
+  handleGameExited: (gameId: string, elapsedSeconds: number) => void;
+  safeUninstall: (gameId: string) => Promise<void>;
   toggleDownload: (dlId: string) => void;
   tickDownloads: () => void;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
@@ -197,14 +201,101 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
     get().showToast(`Started ${protocol} download for ${game.title}`);
   },
 
+  async startRealDownload(gameId, title, url, expectedSha256) {
+    const id = `real-${Date.now()}`;
+    const snap = await ipc.startHttpDownload({
+      id,
+      gameId,
+      title,
+      url,
+      expectedSha256: expectedSha256?.trim() || null,
+    });
+    get().applyTransferEvent(snap);
+    set({ route: "downloads" });
+    get().showToast(`Started real background HTTP download for ${title}`);
+  },
+
+  applyTransferEvent(snap) {
+    const mbps = snap.speedBytesPerSec / (1024 * 1024);
+    const doneMb = (snap.downloadedBytes / (1024 * 1024)).toFixed(1);
+    const totalMb = snap.totalBytes ? `${(snap.totalBytes / (1024 * 1024)).toFixed(1)} MB` : "streaming";
+    const statusLabel =
+      snap.state === "extracting"
+        ? "Extracting .zip safely..."
+        : snap.state === "completed"
+          ? `Installed · ${doneMb} MB (${snap.destinationDir})`
+          : snap.state === "failed"
+            ? `Failed: ${snap.error ?? "unknown error"}`
+            : snap.state === "paused"
+              ? `Paused · ${doneMb} / ${totalMb} (resumes via HTTP Range)`
+              : `HTTPS · ${doneMb} / ${totalMb}`;
+    const item: DownloadItem = {
+      id: snap.id,
+      gameId: snap.gameId,
+      title: snap.title,
+      subtitle: statusLabel,
+      protocol: snap.protocol === "torrent" ? "Torrent" : "HTTPS",
+      status: snap.state === "downloading" || snap.state === "extracting" ? "downloading" : "paused",
+      progress: snap.progressPct,
+      speedMbps: mbps,
+    };
+    set((s) => {
+      const exists = s.downloads.some((d) => d.id === snap.id);
+      const downloads = exists
+        ? s.downloads.map((d) => (d.id === snap.id ? item : d))
+        : [item, ...s.downloads];
+      const games =
+        snap.state === "completed"
+          ? s.games.map((g) => (g.id === snap.gameId ? { ...g, installed: true } : g))
+          : s.games;
+      return { downloads, games };
+    });
+    if (snap.state === "completed") {
+      get().showToast(`Installed ${snap.title} (verified & .atlas-managed stamped)`);
+    } else if (snap.state === "failed") {
+      get().showToast(`Download failed for ${snap.title}: ${snap.error ?? "error"}`);
+    }
+  },
+
+  handleGameExited(gameId, elapsedSeconds) {
+    set((s) => {
+      const next = { ...s.runningIds };
+      delete next[gameId];
+      return {
+        runningIds: next,
+        games: s.games.map((g) =>
+          g.id === gameId
+            ? { ...g, playtimeSeconds: g.playtimeSeconds + elapsedSeconds, lastPlayedLabel: "Just now" }
+            : g
+        ),
+      };
+    });
+    const title = get().games.find((g) => g.id === gameId)?.title ?? gameId;
+    get().showToast(`${title} exited (+${elapsedSeconds}s saved; Game Boost disengaged)`);
+  },
+
+  async safeUninstall(gameId) {
+    await ipc.safeUninstallGame(gameId);
+    set((s) => ({
+      games: s.games.map((g) => (g.id === gameId ? { ...g, installed: false } : g)),
+    }));
+    const title = get().games.find((g) => g.id === gameId)?.title ?? gameId;
+    get().showToast(`Safely uninstalled ${title} (.atlas-managed verified)`);
+  },
+
   toggleDownload(dlId) {
+    const cur = get().downloads.find((d) => d.id === dlId);
+    if (cur && dlId.startsWith("real-")) {
+      if (cur.status === "downloading") void ipc.pauseTransfer(dlId);
+      else void ipc.resumeTransfer(dlId);
+    }
     set((s) => ({
       downloads: s.downloads.map((d) =>
         d.id === dlId
           ? {
               ...d,
               status: d.status === "downloading" ? "paused" : "downloading",
-              speedMbps: d.status === "downloading" ? 0 : 37.4,
+              speedMbps: d.status === "downloading" ? 0 : d.id.startsWith("real-") ? d.speedMbps : 37.4,
             }
           : d
       ),
@@ -214,7 +305,7 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
   tickDownloads() {
     set((s) => ({
       downloads: s.downloads.map((d) => {
-        if (d.status !== "downloading") return d;
+        if (d.status !== "downloading" || d.id.startsWith("real-")) return d;
         const speedMbps = Math.max(14, Math.min(54, d.speedMbps + (Math.random() - 0.48) * 6.2));
         const progress = d.progress < 100 && Math.random() < 0.35 ? Math.min(100, d.progress + 1) : d.progress;
         return { ...d, speedMbps, progress };

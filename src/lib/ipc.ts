@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings,
   Game,
@@ -8,6 +9,25 @@ import type {
   SourceFeed,
   ThemeManifest,
 } from "../types";
+
+export interface RustTransferSnapshot {
+  id: string;
+  gameId: string;
+  title: string;
+  protocol: "https" | "torrent" | "aria2";
+  state: "queued" | "downloading" | "paused" | "verifying" | "extracting" | "completed" | "failed";
+  downloadedBytes: number;
+  totalBytes: number | null;
+  progressPct: number;
+  speedBytesPerSec: number;
+  destinationDir: string;
+  error: string | null;
+}
+
+export interface GameExitedPayload {
+  gameId: string;
+  elapsedSeconds: number;
+}
 import { DEFAULT_SETTINGS, FALLBACK_GAMES, FALLBACK_SOURCES, FALLBACK_THEMES } from "./demoData";
 
 const FALLBACK_PLUGINS: PluginManifest[] = [
@@ -179,5 +199,92 @@ export const ipc = {
   async setBoostEnabled(enabled: boolean): Promise<{ enabled: boolean; active: boolean; note: string }> {
     if (!isTauriRuntime()) return { enabled, active: false, note: enabled ? "Armed" : "Disabled" };
     return invoke<{ enabled: boolean; active: boolean; note: string }>("set_boost_enabled", { enabled });
+  },
+
+  async startHttpDownload(args: {
+    id: string;
+    gameId: string;
+    title: string;
+    url: string;
+    expectedSha256?: string | null;
+  }): Promise<RustTransferSnapshot> {
+    if (!isTauriRuntime()) {
+      return {
+        id: args.id,
+        gameId: args.gameId,
+        title: args.title,
+        protocol: "https",
+        state: "downloading",
+        downloadedBytes: 0,
+        totalBytes: null,
+        progressPct: 0,
+        speedBytesPerSec: 38_000_000,
+        destinationDir: `games/${args.gameId}`,
+        error: null,
+      };
+    }
+    return invoke<RustTransferSnapshot>("start_http_download", {
+      id: args.id,
+      gameId: args.gameId,
+      title: args.title,
+      url: args.url,
+      expectedSha256: args.expectedSha256 || null,
+    });
+  },
+
+  async pauseTransfer(id: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("pause_transfer", { id });
+  },
+
+  async resumeTransfer(id: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("resume_transfer", { id });
+  },
+
+  async launchGameProcess(args: {
+    gameId: string;
+    executable: string;
+    args: string[];
+    runner?: string;
+    boost?: boolean;
+  }): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return invoke<number>("launch_game_process", args);
+  },
+
+  async stopGameProcess(gameId: string): Promise<number> {
+    if (!isTauriRuntime()) return 0;
+    return invoke<number>("stop_game_process", { gameId });
+  },
+
+  async safeUninstallGame(gameId: string): Promise<boolean> {
+    if (!isTauriRuntime()) return true;
+    return invoke<boolean>("safe_uninstall_game", { gameId });
+  },
+
+  subscribeRuntimeEvents(handlers: {
+    onDownloadProgress: (snap: RustTransferSnapshot) => void;
+    onGameExited: (ev: GameExitedPayload) => void;
+  }): () => void {
+    if (!isTauriRuntime()) return () => {};
+    let disposed = false;
+    const unlisteners: Array<() => void> = [];
+    void listen<RustTransferSnapshot>("atlas://download-progress", (e) => {
+      if (!disposed) handlers.onDownloadProgress(e.payload);
+    }).then((u) => {
+      if (disposed) u();
+      else unlisteners.push(u);
+    });
+    void listen<GameExitedPayload>("atlas://game-exited", (e) => {
+      if (!disposed) handlers.onGameExited(e.payload);
+    }).then((u) => {
+      if (disposed) u();
+      else unlisteners.push(u);
+    });
+    return () => {
+      disposed = true;
+      for (const u of unlisteners) u();
+    };
   },
 };
