@@ -1,0 +1,10 @@
+[package]
+name = "launcher-downloads"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+launcher-domain = { path = "../launcher-domain" }
+serde.workspace = true
+sha2.workspace = true
+zip.workspace = true

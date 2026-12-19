@@ -1,0 +1,64 @@
+package atlas:plugin@0.1.0;
+
+/// Host-provided, capability-checked APIs exposed to Wasmtime component plugins.
+interface host {
+    record kv-entry {
+        key: string,
+        value: string,
+    }
+
+    record http-response {
+        status: u16,
+        body: list<u8>,
+    }
+
+    /// Log a structured diagnostic line (always allowed).
+    log: func(level: string, message: string);
+
+    /// Read-only scoped HTTP GET; enforced against the plugin's declared domain allowlist.
+    http-get: func(url: string, headers: list<kv-entry>) -> result<http-response, string>;
+
+    /// Per-plugin namespaced key-value storage inside SQLite.
+    storage-get: func(key: string) -> option<string>;
+    storage-set: func(key: string, value: string) -> result<_, string>;
+}
+
+/// Optional metadata enrichment hook (e.g., HowLongToBeat, PCGamingWiki).
+interface metadata-provider {
+    record game-query {
+        title: string,
+        steam-app-id: option<u32>,
+    }
+
+    record metadata-patch {
+        summary: option<string>,
+        hltb-main-hours: option<f32>,
+        hltb-extra-hours: option<f32>,
+        hltb-completionist-hours: option<f32>,
+        protondb-tier: option<string>,
+    }
+
+    enrich: func(query: game-query) -> result<metadata-patch, string>;
+}
+
+/// Declarative Tier-1 UI card contribution (no arbitrary DOM/JS execution).
+interface ui-contributor {
+    record ui-metric {
+        label: string,
+        value: string,
+    }
+
+    record ui-card {
+        slot: string,
+        title: string,
+        metrics: list<ui-metric>,
+    }
+
+    render-game-card: func(game-id: string) -> option<ui-card>;
+}
+
+world launcher-plugin {
+    import host;
+    export metadata-provider;
+    export ui-contributor;
+}

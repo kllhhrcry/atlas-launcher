@@ -1,0 +1,11 @@
+[package]
+name = "launcher-themes"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+launcher-domain = { path = "../launcher-domain" }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true

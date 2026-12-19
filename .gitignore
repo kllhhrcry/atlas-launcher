@@ -1,0 +1,8 @@
+target/
+node_modules/
+dist/
+.bg-logs/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.DS_Store
