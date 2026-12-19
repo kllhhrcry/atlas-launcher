@@ -39,6 +39,10 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
       - name: Install Linux Tauri 2 system libraries
         if: matrix.os == 'ubuntu-22.04'
         run: |
