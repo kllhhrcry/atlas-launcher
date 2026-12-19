@@ -87,6 +87,38 @@ impl ImportedGame {
     }
 }
 
+/// Identifies a standalone game directory's engine by file signatures so local folder scans
+/// skip non-game utility folders automatically (Unity, Unreal, Godot, GameMaker, Ren'Py, RPG Maker).
+pub fn detect_game_engine(dir: &Path) -> Option<&'static str> {
+    if dir.join("UnityPlayer.dll").is_file() || dir.join("UnityPlayer.so").is_file() {
+        return Some("Unity");
+    }
+    if dir.join("Engine/Binaries").is_dir() {
+        return Some("Unreal Engine");
+    }
+    if dir.join("data.win").is_file() {
+        return Some("GameMaker");
+    }
+    if dir.join("renpy").is_dir() {
+        return Some("Ren'Py");
+    }
+    if dir.join("www/data").is_dir() || dir.join("Game.rgss3a").is_file() {
+        return Some("RPG Maker");
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with("_Data") && entry.path().is_dir() {
+                return Some("Unity");
+            }
+            if name.ends_with(".pck") && entry.path().is_file() {
+                return Some("Godot");
+            }
+        }
+    }
+    None
+}
+
 /// Scans a user-chosen local folder for game subdirectories containing executables.
 pub fn scan_local_folder(root: &Path) -> Vec<ImportedGame> {
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -211,5 +243,16 @@ mod tests {
         let lg = heroic_lutris::parse_lutris_game_yaml(lutris_yml, "celeste").expect("lutris parsed");
         assert_eq!(lg.title, "Celeste");
         assert_eq!(lg.origin, "Lutris");
+
+        let dir = std::env::temp_dir().join(format!("atlas-eng-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let unity_dir = dir.join("MyUnityGame");
+        std::fs::create_dir_all(unity_dir.join("MyUnityGame_Data")).unwrap();
+        assert_eq!(detect_game_engine(&unity_dir), Some("Unity"));
+        let godot_dir = dir.join("MyGodotGame");
+        std::fs::create_dir_all(&godot_dir).unwrap();
+        std::fs::write(godot_dir.join("game.pck"), b"GDPC").unwrap();
+        assert_eq!(detect_game_engine(&godot_dir), Some("Godot"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

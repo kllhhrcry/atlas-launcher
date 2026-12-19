@@ -114,6 +114,7 @@ dependencies = [
 name = "atlas-launcher"
 version = "0.1.0"
 dependencies = [
+ "launcher-boost",
  "launcher-bp-nav",
  "launcher-db",
  "launcher-domain",
@@ -1982,6 +1983,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "launcher-boost"
+version = "0.1.0"
+dependencies = [
+ "launcher-domain",
+ "serde",
+]
+
+[[package]]
 name = "launcher-bp-nav"
 version = "0.1.0"
 dependencies = [
@@ -2077,6 +2086,7 @@ name = "launcher-sources"
 version = "0.1.0"
 dependencies = [
  "launcher-domain",
+ "reqwest 0.12.28",
  "serde",
  "serde_json",
 ]

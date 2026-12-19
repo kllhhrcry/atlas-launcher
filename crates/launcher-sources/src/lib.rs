@@ -222,6 +222,146 @@ pub fn merge_manifests(manifests: &[SourceManifest]) -> Vec<UnifiedCatalogGame> 
     merged.into_values().collect()
 }
 
+/// Parses human-readable size strings like `"9.1 GB"`, `"750 MB"`, or `"1.4 GiB"` into bytes.
+pub fn parse_human_size_bytes(raw: &str) -> Option<u64> {
+    let s = raw.trim().to_ascii_uppercase();
+    let num_end = s
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(s.len());
+    let val: f64 = s[..num_end].trim().parse().ok()?;
+    let unit = s[num_end..].trim();
+    let mult: f64 = match unit {
+        "B" | "" => 1.0,
+        "KB" | "KIB" => 1024.0,
+        "MB" | "MIB" => 1024.0 * 1024.0,
+        "GB" | "GIB" => 1024.0 * 1024.0 * 1024.0,
+        "TB" | "TIB" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some((val * mult).round() as u64)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlatDownloadItem {
+    title: String,
+    #[serde(default)]
+    uris: Vec<String>,
+    #[serde(default)]
+    upload_date: Option<String>,
+    #[serde(default)]
+    file_size: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FlatCommunityFeed {
+    name: String,
+    downloads: Vec<FlatDownloadItem>,
+}
+
+/// Auto-detects and validates either:
+/// 1. Atlas structured v1 manifests (`{ schemaVersion: 1, sourceId, name, games: [...] }`), or
+/// 2. Flat community JSON feeds (`{ name, downloads: [{ title, uris[], uploadDate, fileSize }] }`).
+pub fn parse_any_source_manifest(raw: &str) -> Result<SourceManifest, LauncherError> {
+    let val: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|e| LauncherError::Validation(format!("invalid source JSON: {e}")))?;
+
+    if val.get("schemaVersion").is_some() {
+        return parse_and_validate_manifest(raw);
+    }
+
+    if val.get("downloads").and_then(serde_json::Value::as_array).is_some() {
+        let flat: FlatCommunityFeed = serde_json::from_value(val)
+            .map_err(|e| LauncherError::Validation(format!("invalid flat feed JSON: {e}")))?;
+        let name = flat.name.trim().to_string();
+        if name.is_empty() {
+            return Err(LauncherError::Validation("feed name cannot be empty".into()));
+        }
+        let slug: String = name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let source_id = slug.trim_matches('-').to_string();
+        if source_id.is_empty() {
+            return Err(LauncherError::Validation("feed name yields empty sourceId".into()));
+        }
+
+        let mut games = Vec::new();
+        for item in flat.downloads {
+            let title = item.title.trim().to_string();
+            if title.is_empty() {
+                continue;
+            }
+            let size_bytes = item.file_size.as_deref().and_then(parse_human_size_bytes);
+            let mut transfers = Vec::new();
+            for uri in item.uris {
+                let u = uri.trim();
+                if u.starts_with("https://") || u.starts_with("http://") {
+                    transfers.push(ReleaseTransfer::Https {
+                        url: u.to_string(),
+                        sha256: None,
+                        size_bytes,
+                    });
+                } else if u.starts_with("magnet:?") {
+                    transfers.push(ReleaseTransfer::Torrent {
+                        magnet: u.to_string(),
+                        size_bytes,
+                    });
+                } else {
+                    return Err(LauncherError::Validation(format!(
+                        "blocked unsupported URI scheme in '{title}'"
+                    )));
+                }
+            }
+            if transfers.is_empty() {
+                continue;
+            }
+            games.push(SourceGameEntry {
+                title,
+                steam_app_id: None,
+                version: item.upload_date,
+                summary: None,
+                genres: Vec::new(),
+                transfers,
+            });
+        }
+
+        return Ok(SourceManifest {
+            schema_version: 1,
+            source_id,
+            name,
+            description: "Imported flat JSON source feed".into(),
+            games,
+        });
+    }
+
+    Err(LauncherError::Validation(
+        "unrecognized source JSON: expected Atlas v1 (schemaVersion) or flat feed (name + downloads[])".into(),
+    ))
+}
+
+/// Fetches and validates a user-supplied HTTP(S) JSON source manifest URL live.
+pub fn fetch_manifest_url(url: &str) -> Result<SourceManifest, LauncherError> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err(LauncherError::Validation(
+            "source manifest URL must start with http:// or https://".into(),
+        ));
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .user_agent("AtlasLauncher/0.1")
+        .build()
+        .map_err(|e| LauncherError::Io(e.to_string()))?;
+    let body = client
+        .get(url)
+        .send()
+        .map_err(|e| LauncherError::Io(e.to_string()))?
+        .text()
+        .map_err(|e| LauncherError::Io(e.to_string()))?;
+    parse_any_source_manifest(&body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +414,31 @@ mod tests {
 
         let bad_url = r#"{"schemaVersion":1,"sourceId":"x","name":"X","games":[{"title":"G","transfers":[{"protocol":"https","url":"javascript:alert(1)"}]}]}"#;
         assert!(parse_and_validate_manifest(bad_url).is_err());
+    }
+
+    #[test]
+    fn auto_detects_flat_community_json_feed_format() {
+        let flat = r#"{
+            "name": "Open Indie Mirrors",
+            "downloads": [
+                {
+                    "title": "Veloren v0.16",
+                    "uris": [
+                        "https://mirrors.example.org/veloren-0.16.zip",
+                        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567"
+                    ],
+                    "uploadDate": "2026-03-01",
+                    "fileSize": "1.5 GB"
+                }
+            ]
+        }"#;
+        let parsed = parse_any_source_manifest(flat).expect("flat feed parsed");
+        assert_eq!(parsed.source_id, "open-indie-mirrors");
+        assert_eq!(parsed.games.len(), 1);
+        assert_eq!(parsed.games[0].transfers.len(), 2);
+        assert_eq!(parse_human_size_bytes("1.5 GB"), Some(1_610_612_736));
+
+        let bad_flat = r#"{"name":"Bad","downloads":[{"title":"X","uris":["javascript:alert(1)"]}]}"#;
+        assert!(parse_any_source_manifest(bad_flat).is_err());
     }
 }

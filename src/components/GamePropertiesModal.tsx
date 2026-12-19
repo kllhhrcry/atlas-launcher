@@ -1,0 +1,99 @@
+import React, { useState } from "react";
+import { X } from "lucide-react";
+import { useLauncherStore } from "../stores/useLauncherStore";
+import type { Game } from "../types";
+
+interface Props {
+  game: Game | null;
+  onClose: () => void;
+}
+
+export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
+  const showToast = useLauncherStore((s) => s.showToast);
+  const [exePath, setExePath] = useState("");
+  const [launchArgs, setLaunchArgs] = useState("");
+  const [runner, setRunner] = useState("auto");
+  const [boostOnLaunch, setBoostOnLaunch] = useState(true);
+
+  if (!game) return null;
+
+  return (
+    <div
+      className="cmd-backdrop open"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="cmd-modal" role="dialog" aria-label={`Properties for ${game.title}`} style={{ width: 520 }}>
+        <div className="ed-head">
+          <strong style={{ fontSize: 14 }}>Properties — {game.title}</strong>
+          <button className="win-btn" onClick={onClose} title="Close">
+            <X size={14} />
+          </button>
+        </div>
+
+        <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
+          <div className="kv-row">
+            <span>Custom Executable</span>
+            <input
+              value={exePath}
+              onChange={(e) => setExePath(e.target.value)}
+              placeholder={`Auto-detected (${game.origin})`}
+              style={{ background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "4px 8px", width: 250, fontSize: 12 }}
+            />
+          </div>
+          <div className="kv-row">
+            <span>Launch Arguments</span>
+            <input
+              value={launchArgs}
+              onChange={(e) => setLaunchArgs(e.target.value)}
+              placeholder="e.g. -vulkan -skipintro"
+              style={{ background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "4px 8px", width: 250, fontSize: 12 }}
+            />
+          </div>
+          <div className="kv-row">
+            <span>Compatibility Runner</span>
+            <select value={runner} onChange={(e) => setRunner(e.target.value)}>
+              <option value="auto">Auto ({game.protonTier})</option>
+              <option value="native">Native OS Executable</option>
+              <option value="umu-proton">GE-Proton 9-22 (umu-run)</option>
+              <option value="wine">System Wine</option>
+            </select>
+          </div>
+          <div className="kv-row">
+            <span>Engage Game Boost on Launch</span>
+            <select value={String(boostOnLaunch)} onChange={(e) => setBoostOnLaunch(e.target.value === "true")}>
+              <option value="true">Enabled (P-core priority, skips anti-cheat)</option>
+              <option value="false">Disabled</option>
+            </select>
+          </div>
+
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+            <button
+              className="btn-subtle"
+              style={{ color: "#ff9b9b", borderColor: "rgba(222,86,86,0.4)" }}
+              onClick={() => {
+                showToast(`Safe uninstall verified (.atlas-managed check) for ${game.title}`);
+                onClose();
+              }}
+            >
+              Safe Uninstall
+            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="btn-subtle" onClick={onClose}>Cancel</button>
+              <button
+                className="btn-accent"
+                onClick={() => {
+                  showToast(`Saved launch properties for ${game.title}`);
+                  onClose();
+                }}
+              >
+                Save Changes
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

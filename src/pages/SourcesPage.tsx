@@ -23,8 +23,9 @@ export const SourcesPage: React.FC = () => {
   const [featThumbSrc, setFeatThumbSrc] = useState<string | null>(null);
   const [stageIdx, setStageIdx] = useState(0);
   const [showFeedPanel, setShowFeedPanel] = useState(false);
+  const [feedUrl, setFeedUrl] = useState("");
   const [feedJson, setFeedJson] = useState(
-    `{\n  "schemaVersion": 1,\n  "sourceId": "my-indie-feed",\n  "name": "My Indie Feed",\n  "games": [\n    {\n      "title": "Hollow Knight",\n      "steamAppId": 367520,\n      "genres": ["Metroidvania", "Indie"],\n      "transfers": [{ "protocol": "https", "url": "https://nas.local/hollow-knight.zip" }]\n    }\n  ]\n}`
+    `{\n  "name": "My Community JSON Feed",\n  "downloads": [\n    {\n      "title": "Hollow Knight",\n      "uris": ["https://nas.local/hollow-knight.zip"],\n      "uploadDate": "2026-03-01",\n      "fileSize": "9.1 GB"\n    }\n  ]\n}`
   );
   const [feedErr, setFeedErr] = useState<string | null>(null);
 
@@ -235,12 +236,36 @@ export const SourcesPage: React.FC = () => {
           {showFeedPanel && (
             <div className="surface-block anim-in" style={{ gap: 10 }}>
               <div className="block-title">
-                <strong style={{ color: "var(--fg-1)" }}>Add Neutral v1 JSON Source Feed</strong>
+                <strong style={{ color: "var(--fg-1)" }}>Add JSON Source Feed (Atlas v1 or Flat &#123; name, downloads[] &#125;)</strong>
                 <button className="btn-subtle" onClick={() => setShowFeedPanel(false)}>Close</button>
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <input
+                  value={feedUrl}
+                  onChange={(e) => setFeedUrl(e.target.value)}
+                  placeholder="https://example.org/feed.json"
+                  style={{ flex: 1, background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "6px 10px", fontSize: 12 }}
+                />
+                <button
+                  className="btn-subtle"
+                  onClick={async () => {
+                    try {
+                      setFeedErr(null);
+                      const { ipc } = await import("../lib/ipc");
+                      const report = await ipc.fetchSourceManifestUrl(feedUrl.trim());
+                      showToast(`Fetched "${report.source.name}" (${report.unifiedCount} unified game(s))`);
+                      setShowFeedPanel(false);
+                    } catch (e) {
+                      setFeedErr(String(e));
+                    }
+                  }}
+                >
+                  Fetch URL
+                </button>
               </div>
               <textarea
                 className="css-box"
-                style={{ minHeight: 130 }}
+                style={{ minHeight: 120 }}
                 spellCheck={false}
                 value={feedJson}
                 onChange={(e) => setFeedJson(e.target.value)}

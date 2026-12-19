@@ -20,6 +20,7 @@ launcher-themes = { path = "../crates/launcher-themes" }
 launcher-bp-nav = { path = "../crates/launcher-bp-nav" }
 launcher-importers = { path = "../crates/launcher-importers" }
 launcher-launch = { path = "../crates/launcher-launch" }
+launcher-boost = { path = "../crates/launcher-boost" }
 launcher-sources = { path = "../crates/launcher-sources" }
 launcher-metadata = { path = "../crates/launcher-metadata" }
 launcher-plugins = { path = "../crates/launcher-plugins" }

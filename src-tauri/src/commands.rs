@@ -1,3 +1,4 @@
+use launcher_boost::{BoostState, GameBooster};
 use launcher_db::Database;
 use launcher_domain::{AppSettings, Game, GamePalette, SanitizedCss, SourceFeed, ThemeManifest};
 use launcher_downloads::{DownloadManager, TransferProtocol, TransferRequest, TransferSnapshot};
@@ -14,6 +15,7 @@ pub struct AppState {
     pub tracker: Arc<ProcessTracker>,
     pub sandbox: Arc<PluginSandbox>,
     pub downloads: Arc<DownloadManager>,
+    pub booster: Arc<GameBooster>,
 }
 
 #[derive(Debug, Serialize)]
@@ -138,7 +140,7 @@ pub fn import_source_manifest_json(
     raw_json: String,
     manifest_url: String,
 ) -> Result<SourceImportReport, String> {
-    let parsed = launcher_sources::parse_and_validate_manifest(&raw_json)
+    let parsed = launcher_sources::parse_any_source_manifest(&raw_json)
         .map_err(|e| e.to_string())?;
     let unified = launcher_sources::merge_manifests(&[parsed.clone()]);
     let source = SourceFeed {
@@ -153,6 +155,47 @@ pub fn import_source_manifest_json(
         source,
         unified_count: unified.len(),
     })
+}
+
+#[tauri::command]
+pub fn fetch_source_manifest_url(
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<SourceImportReport, String> {
+    let parsed = launcher_sources::fetch_manifest_url(&url).map_err(|e| e.to_string())?;
+    let unified = launcher_sources::merge_manifests(&[parsed.clone()]);
+    let source = SourceFeed {
+        id: parsed.source_id,
+        name: parsed.name,
+        manifest_url: url,
+        enabled: true,
+        item_count: parsed.games.len() as u32,
+    };
+    state.db.upsert_source(&source).map_err(|e| e.to_string())?;
+    Ok(SourceImportReport {
+        source,
+        unified_count: unified.len(),
+    })
+}
+
+#[tauri::command]
+pub fn get_boost_status(state: State<'_, AppState>) -> BoostState {
+    state.booster.status()
+}
+
+#[tauri::command]
+pub fn set_boost_enabled(state: State<'_, AppState>, enabled: bool) -> BoostState {
+    state.booster.set_enabled(enabled)
+}
+
+#[tauri::command]
+pub fn engage_game_boost(state: State<'_, AppState>, game_id: String) -> BoostState {
+    state.booster.engage(&game_id, None)
+}
+
+#[tauri::command]
+pub fn disengage_game_boost(state: State<'_, AppState>) -> BoostState {
+    state.booster.disengage()
 }
 
 #[tauri::command]

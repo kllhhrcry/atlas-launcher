@@ -145,24 +145,39 @@ export const ipc = {
 
   async importSourceManifestJson(rawJson: string, manifestUrl: string): Promise<{ source: SourceFeed; unifiedCount: number }> {
     if (!isTauriRuntime()) {
-      const parsed = JSON.parse(rawJson) as { sourceId?: string; name?: string; games?: unknown[] };
-      if (!parsed.sourceId || !parsed.name || !Array.isArray(parsed.games)) {
-        throw new Error("Invalid v1 JSON manifest: requires sourceId, name, and games[]");
+      const parsed = JSON.parse(rawJson) as { sourceId?: string; name?: string; games?: unknown[]; downloads?: unknown[] };
+      const items = Array.isArray(parsed.games) ? parsed.games : Array.isArray(parsed.downloads) ? parsed.downloads : null;
+      if (!parsed.name || !items) {
+        throw new Error("Invalid JSON manifest: expected Atlas v1 (schemaVersion + games[]) or flat feed (name + downloads[])");
       }
+      const id = parsed.sourceId || parsed.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
       return {
-        source: {
-          id: parsed.sourceId,
-          name: parsed.name,
-          manifestUrl,
-          enabled: true,
-          itemCount: parsed.games.length,
-        },
-        unifiedCount: parsed.games.length,
+        source: { id, name: parsed.name, manifestUrl, enabled: true, itemCount: items.length },
+        unifiedCount: items.length,
       };
     }
     return invoke<{ source: SourceFeed; unifiedCount: number }>("import_source_manifest_json", {
       rawJson,
       manifestUrl,
     });
+  },
+
+  async fetchSourceManifestUrl(url: string): Promise<{ source: SourceFeed; unifiedCount: number }> {
+    if (!isTauriRuntime()) {
+      const resp = await fetch(url);
+      const rawJson = await resp.text();
+      return this.importSourceManifestJson(rawJson, url);
+    }
+    return invoke<{ source: SourceFeed; unifiedCount: number }>("fetch_source_manifest_url", { url });
+  },
+
+  async getBoostStatus(): Promise<{ enabled: boolean; active: boolean; note: string }> {
+    if (!isTauriRuntime()) return { enabled: true, active: false, note: "Armed (browser preview)" };
+    return invoke<{ enabled: boolean; active: boolean; note: string }>("get_boost_status");
+  },
+
+  async setBoostEnabled(enabled: boolean): Promise<{ enabled: boolean; active: boolean; note: string }> {
+    if (!isTauriRuntime()) return { enabled, active: false, note: enabled ? "Armed" : "Disabled" };
+    return invoke<{ enabled: boolean; active: boolean; note: string }>("set_boost_enabled", { enabled });
   },
 };

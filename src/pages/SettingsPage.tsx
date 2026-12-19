@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
 import type { PerformanceTier } from "../types";
 
@@ -13,6 +14,15 @@ export const SettingsPage: React.FC = () => {
   const [protonPath, setProtonPath] = useState("GE-Proton9-22 (umu-run)");
   const [sgdbKey, setSgdbKey] = useState("");
   const [igdbId, setIgdbId] = useState("");
+  const [boost, setBoost] = useState<{ enabled: boolean; active: boolean; note: string }>({
+    enabled: true,
+    active: false,
+    note: "Checking CPU topology...",
+  });
+
+  useEffect(() => {
+    void ipc.getBoostStatus().then(setBoost);
+  }, []);
 
   return (
     <div className="scroll-area">
@@ -95,6 +105,21 @@ export const SettingsPage: React.FC = () => {
               <span>WebKitGTK NVIDIA Guard</span>
               <span className="mono" style={{ color: "var(--status-run)" }}>Auto-enabled on Wayland</span>
             </div>
+            <div className="kv-row">
+              <span>Game Boost (CPU Topology)</span>
+              <select
+                value={String(boost.enabled)}
+                onChange={async (e) => {
+                  const next = await ipc.setBoostEnabled(e.target.value === "true");
+                  setBoost(next);
+                  showToast(next.note);
+                }}
+              >
+                <option value="true">Enabled</option>
+                <option value="false">Disabled</option>
+              </select>
+            </div>
+            <div className="mono" style={{ fontSize: 11, color: "var(--fg-3)" }}>{boost.note}</div>
           </div>
 
           <div className="surface-block">

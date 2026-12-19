@@ -22,6 +22,7 @@ import { HomePage } from "./pages/HomePage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SourcesPage } from "./pages/SourcesPage";
+import { installSmoothWheelScroll } from "./lib/smoothScroll";
 import { useLauncherStore } from "./stores/useLauncherStore";
 
 export const App: React.FC = () => {
@@ -57,6 +58,10 @@ export const App: React.FC = () => {
     const id = setInterval(tickDownloads, 1000);
     return () => clearInterval(id);
   }, [tickDownloads]);
+
+  useEffect(() => {
+    return installSmoothWheelScroll(settings.perfTier !== "low");
+  }, [settings.perfTier]);
 
   // Synchronize semantic data-* theme attributes & Glass Dusk live per-game artwork palette
   const activeArtGame =

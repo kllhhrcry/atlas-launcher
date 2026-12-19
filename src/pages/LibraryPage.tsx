@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Calendar, Clock, Download, Home, Info, LayoutGrid, Play, Search, Settings, Square, Star, Trophy } from "lucide-react";
+import { GamePropertiesModal } from "../components/GamePropertiesModal";
 import { PosterCard } from "../components/PosterCard";
 import { useLauncherStore } from "../stores/useLauncherStore";
 import type { Game } from "../types";
@@ -24,6 +25,7 @@ export const LibraryPage: React.FC = () => {
 
   const [sbMode, setSbMode] = useState<"all" | "installed" | "favorites">("all");
   const [sbQuery, setSbQuery] = useState("");
+  const [propsGame, setPropsGame] = useState<Game | null>(null);
 
   const filtered = games.filter((g) => {
     if (sbMode === "installed" && !g.installed) return false;
@@ -240,7 +242,7 @@ export const LibraryPage: React.FC = () => {
           </div>
 
           <div className="action-tools">
-            <button className="sq-btn" title="Properties" onClick={() => showToast("Properties: launch options, Proton prefix, and install folder")}>
+            <button className="sq-btn" title="Properties" onClick={() => setPropsGame(g)}>
               <Settings size={15} />
             </button>
             <button className="sq-btn" title="Game Info" onClick={() => showToast(`${g.developer} · ${g.protonTier}`)}>
@@ -383,6 +385,7 @@ export const LibraryPage: React.FC = () => {
           {libraryHome ? (theme === "glass-dusk" ? renderGlassDuskHome() : renderSteamHome()) : renderDetail(selected)}
         </div>
       )}
+      <GamePropertiesModal game={propsGame} onClose={() => setPropsGame(null)} />
     </>
   );
 };

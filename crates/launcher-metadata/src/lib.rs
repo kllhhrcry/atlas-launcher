@@ -157,5 +157,18 @@ mod tests {
         let pal = extract_palette_from_image_bytes(png_bytes.get_ref()).expect("palette");
         assert_eq!(pal.accent_ink, "#0c0e14");
         assert_ne!(pal.accent, pal.accent_secondary);
+
+        let dir = std::env::temp_dir().join(format!("atlas-thumb-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = artwork::ThumbnailCache::new(&dir);
+        let big = ImageBuffer::from_fn(600, 900, |_, _| Rgb([100u8, 150u8, 220u8]));
+        let mut big_png = Cursor::new(Vec::new());
+        big.write_to(&mut big_png, ImageFormat::Png).expect("encode big");
+        let thumb_path = cache
+            .get_or_generate_jpeg("hollow-knight", big_png.get_ref(), artwork::COVER_THUMB_WIDTH)
+            .expect("thumb generated");
+        let (tw, _) = image::image_dimensions(&thumb_path).expect("thumb dims");
+        assert_eq!(tw, artwork::COVER_THUMB_WIDTH);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

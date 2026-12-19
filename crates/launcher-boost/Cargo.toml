@@ -1,0 +1,8 @@
+[package]
+name = "launcher-boost"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+launcher-domain = { path = "../launcher-domain" }
+serde.workspace = true

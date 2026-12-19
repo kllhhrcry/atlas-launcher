@@ -2,6 +2,7 @@ pub mod commands;
 pub mod linux_env;
 
 use commands::AppState;
+use launcher_boost::GameBooster;
 use launcher_db::Database;
 use launcher_downloads::DownloadManager;
 use launcher_launch::ProcessTracker;
@@ -34,6 +35,7 @@ pub fn run() {
                 tracker: Arc::new(ProcessTracker::new()),
                 sandbox: Arc::new(sandbox),
                 downloads: Arc::new(DownloadManager::new()),
+                booster: Arc::new(GameBooster::new()),
             });
             Ok(())
         })
@@ -47,6 +49,11 @@ pub fn run() {
             commands::scan_local_libraries,
             commands::list_sources,
             commands::import_source_manifest_json,
+            commands::fetch_source_manifest_url,
+            commands::get_boost_status,
+            commands::set_boost_enabled,
+            commands::engage_game_boost,
+            commands::disengage_game_boost,
             commands::enqueue_transfer,
             commands::list_transfers,
             commands::pause_transfer,

@@ -7,6 +7,7 @@ members = [
     "crates/launcher-bp-nav",
     "crates/launcher-importers",
     "crates/launcher-launch",
+    "crates/launcher-boost",
     "crates/launcher-sources",
     "crates/launcher-metadata",
     "crates/launcher-downloads",
