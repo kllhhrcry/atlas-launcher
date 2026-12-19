@@ -8,6 +8,7 @@ members = [
     "crates/launcher-importers",
     "crates/launcher-launch",
     "crates/launcher-sources",
+    "crates/launcher-metadata",
     "crates/launcher-downloads",
     "crates/launcher-plugins",
     "src-tauri",
@@ -16,8 +17,6 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-authors = ["Atlas Launcher Contributors"]
-description = "Cross-platform Rust desktop game launcher with zero-JS CSS theming and sandboxed plugins"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -30,3 +29,11 @@ ulid = "1.1"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
 sha2 = "0.10"
 wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime", "wat"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+
+[profile.ci]
+inherits = "dev"
+opt-level = 0
+debug = 0
+incremental = false

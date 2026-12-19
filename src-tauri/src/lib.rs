@@ -3,6 +3,7 @@ pub mod linux_env;
 
 use commands::AppState;
 use launcher_db::Database;
+use launcher_downloads::DownloadManager;
 use launcher_launch::ProcessTracker;
 use launcher_plugins::PluginSandbox;
 use std::sync::Arc;
@@ -32,6 +33,7 @@ pub fn run() {
                 db: Arc::new(db),
                 tracker: Arc::new(ProcessTracker::new()),
                 sandbox: Arc::new(sandbox),
+                downloads: Arc::new(DownloadManager::new()),
             });
             Ok(())
         })
@@ -40,9 +42,16 @@ pub fn run() {
             commands::toggle_favorite,
             commands::set_installed,
             commands::add_playtime_seconds,
+            commands::refresh_game_metadata,
+            commands::extract_palette_from_art_bytes,
             commands::scan_local_libraries,
             commands::list_sources,
             commands::import_source_manifest_json,
+            commands::enqueue_transfer,
+            commands::list_transfers,
+            commands::pause_transfer,
+            commands::resume_transfer,
+            commands::cancel_transfer,
             commands::list_themes,
             commands::get_settings,
             commands::save_settings,

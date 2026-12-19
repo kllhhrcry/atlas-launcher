@@ -24,6 +24,8 @@ interface LauncherStore {
 
   hydrate: () => Promise<void>;
   scanLocalLibraries: () => Promise<void>;
+  refreshGameMetadata: (gameId: string) => Promise<void>;
+  importSourceManifest: (rawJson: string, url: string) => Promise<void>;
   setRoute: (route: RouteId) => void;
   openGame: (gameId: string) => void;
   setLibraryHome: (val: boolean) => void;
@@ -91,6 +93,24 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
         ? `Imported ${report.discovered} local Steam/Epic game(s)`
         : "Library scan complete — no new Steam/Epic installs found"
     );
+  },
+
+  async refreshGameMetadata(gameId) {
+    const cur = get().games.find((g) => g.id === gameId);
+    if (!cur) return;
+    const updated = await ipc.refreshGameMetadata(gameId, cur);
+    set((s) => ({
+      games: s.games.map((g) => (g.id === gameId ? updated : g)),
+    }));
+    get().showToast(`Refreshed metadata for ${updated.title} (${updated.protonTier})`);
+  },
+
+  async importSourceManifest(rawJson, url) {
+    const report = await ipc.importSourceManifestJson(rawJson, url);
+    set((s) => ({
+      sources: [...s.sources.filter((x) => x.id !== report.source.id), report.source],
+    }));
+    get().showToast(`Added source "${report.source.name}" (${report.unifiedCount} unified game(s))`);
   },
 
   setRoute(route) {

@@ -1,0 +1,12 @@
+[package]
+name = "launcher-metadata"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+launcher-domain = { path = "../launcher-domain" }
+launcher-themes = { path = "../launcher-themes" }
+image.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true

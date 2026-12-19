@@ -11,6 +11,7 @@ export const SourcesPage: React.FC = () => {
   const selectedId = useLauncherStore((s) => s.selectedStoreGameId);
   const setSelectedId = useLauncherStore((s) => s.setSelectedStoreGameId);
   const queueDownload = useLauncherStore((s) => s.queueDownload);
+  const importSourceManifest = useLauncherStore((s) => s.importSourceManifest);
   const openGame = useLauncherStore((s) => s.openGame);
   const showToast = useLauncherStore((s) => s.showToast);
 
@@ -21,6 +22,11 @@ export const SourcesPage: React.FC = () => {
   const [hoverId, setHoverId] = useState("cyberpunk");
   const [featThumbSrc, setFeatThumbSrc] = useState<string | null>(null);
   const [stageIdx, setStageIdx] = useState(0);
+  const [showFeedPanel, setShowFeedPanel] = useState(false);
+  const [feedJson, setFeedJson] = useState(
+    `{\n  "schemaVersion": 1,\n  "sourceId": "my-indie-feed",\n  "name": "My Indie Feed",\n  "games": [\n    {\n      "title": "Hollow Knight",\n      "steamAppId": 367520,\n      "genres": ["Metroidvania", "Indie"],\n      "transfers": [{ "protocol": "https", "url": "https://nas.local/hollow-knight.zip" }]\n    }\n  ]\n}`
+  );
+  const [feedErr, setFeedErr] = useState<string | null>(null);
 
   const byId = (id: string) => games.find((g) => g.id === id) ?? games[0];
   const filtered = games.filter((g) => {
@@ -219,12 +225,45 @@ export const SourcesPage: React.FC = () => {
             <button className="st-subnav-btn active" onClick={() => setFilter("all")}>Your Store</button>
             <button className="st-subnav-btn" onClick={() => setTab("new")}>New &amp; Noteworthy</button>
             <button className="st-subnav-btn" onClick={() => setTab("linux")}>Linux Native</button>
-            <button className="st-subnav-btn" onClick={() => showToast(`${sources.length} JSON manifests configured`)}>Manage Feeds</button>
+            <button className="st-subnav-btn" onClick={() => setShowFeedPanel((v) => !v)}>Manage Feeds ({sources.length})</button>
             <div className="st-search-box">
               <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="search" />
               <button className="st-search-go"><Search size={13} /></button>
             </div>
           </div>
+
+          {showFeedPanel && (
+            <div className="surface-block anim-in" style={{ gap: 10 }}>
+              <div className="block-title">
+                <strong style={{ color: "var(--fg-1)" }}>Add Neutral v1 JSON Source Feed</strong>
+                <button className="btn-subtle" onClick={() => setShowFeedPanel(false)}>Close</button>
+              </div>
+              <textarea
+                className="css-box"
+                style={{ minHeight: 130 }}
+                spellCheck={false}
+                value={feedJson}
+                onChange={(e) => setFeedJson(e.target.value)}
+              />
+              {feedErr && <div className="san-msg warn">{feedErr}</div>}
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  className="btn-accent"
+                  onClick={async () => {
+                    try {
+                      setFeedErr(null);
+                      await importSourceManifest(feedJson, "local://custom-feed.json");
+                      setShowFeedPanel(false);
+                    } catch (e) {
+                      setFeedErr(String(e));
+                    }
+                  }}
+                >
+                  Validate &amp; Add Feed
+                </button>
+              </div>
+            </div>
+          )}
 
           <section className="anim-in">
             <h2 className="st-sec-hdr">Featured &amp; Recommended</h2>

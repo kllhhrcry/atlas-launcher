@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { SandboxedPluginFrame } from "../components/SandboxedPluginFrame";
 import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
 import type { PluginCapability } from "../types";
@@ -112,6 +113,19 @@ export const ExtensionsPage: React.FC = () => {
                 </div>
               </div>
             ))}
+          </div>
+        </section>
+
+        <section className="anim-in" style={{ ["--stagger" as string]: 3 }}>
+          <div className="sec-head">
+            <h2 className="sec-title">Tier-2 Sandboxed UI Plugin Preview</h2>
+          </div>
+          <div className="surface-block">
+            <SandboxedPluginFrame
+              pluginId="atlas.hltb"
+              title="HowLongToBeat Sandboxed Widget"
+              payload={{ mainHours: 27, extraHours: 42, completeHours: 64 }}
+            />
           </div>
         </section>
       </div>

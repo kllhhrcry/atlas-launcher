@@ -137,4 +137,32 @@ export const ipc = {
       bytes: Array.from(bytes),
     });
   },
+
+  async refreshGameMetadata(gameId: string, fallback: Game): Promise<Game> {
+    if (!isTauriRuntime()) return fallback;
+    return invoke<Game>("refresh_game_metadata", { gameId });
+  },
+
+  async importSourceManifestJson(rawJson: string, manifestUrl: string): Promise<{ source: SourceFeed; unifiedCount: number }> {
+    if (!isTauriRuntime()) {
+      const parsed = JSON.parse(rawJson) as { sourceId?: string; name?: string; games?: unknown[] };
+      if (!parsed.sourceId || !parsed.name || !Array.isArray(parsed.games)) {
+        throw new Error("Invalid v1 JSON manifest: requires sourceId, name, and games[]");
+      }
+      return {
+        source: {
+          id: parsed.sourceId,
+          name: parsed.name,
+          manifestUrl,
+          enabled: true,
+          itemCount: parsed.games.length,
+        },
+        unifiedCount: parsed.games.length,
+      };
+    }
+    return invoke<{ source: SourceFeed; unifiedCount: number }>("import_source_manifest_json", {
+      rawJson,
+      manifestUrl,
+    });
+  },
 };

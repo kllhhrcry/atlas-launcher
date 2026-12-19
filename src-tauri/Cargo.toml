@@ -21,5 +21,6 @@ launcher-bp-nav = { path = "../crates/launcher-bp-nav" }
 launcher-importers = { path = "../crates/launcher-importers" }
 launcher-launch = { path = "../crates/launcher-launch" }
 launcher-sources = { path = "../crates/launcher-sources" }
+launcher-metadata = { path = "../crates/launcher-metadata" }
 launcher-plugins = { path = "../crates/launcher-plugins" }
 launcher-downloads = { path = "../crates/launcher-downloads" }

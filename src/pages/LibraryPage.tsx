@@ -18,6 +18,7 @@ export const LibraryPage: React.FC = () => {
   const toggleRun = useLauncherStore((s) => s.toggleRun);
   const toggleFavorite = useLauncherStore((s) => s.toggleFavorite);
   const queueDownload = useLauncherStore((s) => s.queueDownload);
+  const refreshGameMetadata = useLauncherStore((s) => s.refreshGameMetadata);
   const setRoute = useLauncherStore((s) => s.setRoute);
   const showToast = useLauncherStore((s) => s.showToast);
 
@@ -253,7 +254,7 @@ export const LibraryPage: React.FC = () => {
 
         <div className="sub-links">
           <button onClick={() => setRoute("sources")}>Source Page</button>
-          <button onClick={() => showToast("Local saves backed up automatically")}>Save Files</button>
+          <button onClick={() => void refreshGameMetadata(g.id)}>Refresh Metadata</button>
           <button onClick={() => showToast(`Compatibility: ${g.protonTier}`)}>Compatibility ({g.protonTier})</button>
           <button onClick={() => showToast("Opened install directory")}>Browse Local Files</button>
         </div>

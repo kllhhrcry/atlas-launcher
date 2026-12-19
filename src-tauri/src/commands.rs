@@ -1,8 +1,11 @@
 use launcher_db::Database;
-use launcher_domain::{AppSettings, Game, SanitizedCss, SourceFeed, ThemeManifest};
+use launcher_domain::{AppSettings, Game, GamePalette, SanitizedCss, SourceFeed, ThemeManifest};
+use launcher_downloads::{DownloadManager, TransferProtocol, TransferRequest, TransferSnapshot};
 use launcher_launch::ProcessTracker;
+use launcher_metadata::providers::MetadataPatch;
 use launcher_plugins::{PluginManifest, PluginSandbox};
 use serde::Serialize;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tauri::State;
 
@@ -10,6 +13,7 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub tracker: Arc<ProcessTracker>,
     pub sandbox: Arc<PluginSandbox>,
+    pub downloads: Arc<DownloadManager>,
 }
 
 #[derive(Debug, Serialize)]
@@ -75,6 +79,40 @@ pub fn add_playtime_seconds(
 }
 
 #[tauri::command]
+pub fn refresh_game_metadata(state: State<'_, AppState>, game_id: String) -> Result<Game, String> {
+    let games = state.db.list_games().map_err(|e| e.to_string())?;
+    let game = games
+        .into_iter()
+        .find(|g| g.id == game_id)
+        .ok_or_else(|| format!("game '{game_id}' not found"))?;
+
+    let mut patches: Vec<MetadataPatch> = Vec::new();
+    if let Some(app_id) = game.steam_app_id {
+        if let Ok(steam_patch) = launcher_metadata::fetch_steam_appdetails(app_id) {
+            patches.push(steam_patch);
+        }
+        if let Ok(tier) = launcher_metadata::fetch_protondb_tier(app_id) {
+            patches.push(MetadataPatch {
+                proton_tier: Some(tier),
+                ..Default::default()
+            });
+        }
+    }
+
+    let merged = launcher_metadata::merge_metadata_waterfall(&game, &patches, None);
+    state
+        .db
+        .upsert_game(&merged, 0)
+        .map_err(|e| e.to_string())?;
+    Ok(merged)
+}
+
+#[tauri::command]
+pub fn extract_palette_from_art_bytes(bytes: Vec<u8>) -> Result<GamePalette, String> {
+    launcher_metadata::extract_palette_from_image_bytes(&bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn scan_local_libraries(state: State<'_, AppState>) -> Result<LibraryScanReport, String> {
     let found = launcher_importers::scan_system_libraries();
     let discovered = found.len();
@@ -115,6 +153,46 @@ pub fn import_source_manifest_json(
         source,
         unified_count: unified.len(),
     })
+}
+
+#[tauri::command]
+pub fn enqueue_transfer(
+    state: State<'_, AppState>,
+    id: String,
+    game_id: String,
+    title: String,
+    protocol: TransferProtocol,
+    uri: String,
+) -> TransferSnapshot {
+    state.downloads.enqueue(TransferRequest {
+        id,
+        game_id,
+        title,
+        protocol,
+        uri,
+        destination_dir: PathBuf::from("downloads"),
+        expected_sha256: None,
+    })
+}
+
+#[tauri::command]
+pub fn list_transfers(state: State<'_, AppState>) -> Vec<TransferSnapshot> {
+    state.downloads.list()
+}
+
+#[tauri::command]
+pub fn pause_transfer(state: State<'_, AppState>, id: String) -> Result<TransferSnapshot, String> {
+    state.downloads.pause(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn resume_transfer(state: State<'_, AppState>, id: String) -> Result<TransferSnapshot, String> {
+    state.downloads.resume(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn cancel_transfer(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.cancel(&id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
