@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
@@ -17,7 +17,27 @@ export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
   const [runner, setRunner] = useState("auto");
   const [boostOnLaunch, setBoostOnLaunch] = useState(true);
 
+  useEffect(() => {
+    if (!game) return;
+    void ipc.getGameLaunchConfig(game.id).then((cfg) => {
+      setExePath(cfg.executablePath);
+      setLaunchArgs(cfg.launchArgs);
+      setRunner(cfg.runner || "auto");
+      setBoostOnLaunch(cfg.boostEnabled);
+    });
+  }, [game]);
+
   if (!game) return null;
+
+  const persistConfig = async () => {
+    await ipc.saveGameLaunchConfig({
+      gameId: game.id,
+      executablePath: exePath.trim(),
+      launchArgs: launchArgs.trim(),
+      runner,
+      boostEnabled: boostOnLaunch,
+    });
+  };
 
   return (
     <div
@@ -92,6 +112,7 @@ export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
                   className="btn-subtle"
                   onClick={async () => {
                     try {
+                      await persistConfig();
                       const args = launchArgs.trim() ? launchArgs.trim().split(/\s+/) : [];
                       const pid = await ipc.launchGameProcess({
                         gameId: game.id,
@@ -112,9 +133,14 @@ export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
               )}
               <button
                 className="btn-accent"
-                onClick={() => {
-                  showToast(`Saved launch properties for ${game.title}`);
-                  onClose();
+                onClick={async () => {
+                  try {
+                    await persistConfig();
+                    showToast(`Saved launch properties for ${game.title} to SQLite`);
+                    onClose();
+                  } catch (e) {
+                    showToast(String(e));
+                  }
                 }}
               >
                 Save Changes

@@ -28,6 +28,14 @@ export interface GameExitedPayload {
   gameId: string;
   elapsedSeconds: number;
 }
+
+export interface GameLaunchConfig {
+  gameId: string;
+  executablePath: string;
+  launchArgs: string;
+  runner: string;
+  boostEnabled: boolean;
+}
 import { DEFAULT_SETTINGS, FALLBACK_GAMES, FALLBACK_SOURCES, FALLBACK_THEMES } from "./demoData";
 
 const FALLBACK_PLUGINS: PluginManifest[] = [
@@ -240,6 +248,27 @@ export const ipc = {
   async resumeTransfer(id: string): Promise<void> {
     if (!isTauriRuntime()) return;
     await invoke("resume_transfer", { id });
+  },
+
+  async getGameLaunchConfig(gameId: string): Promise<GameLaunchConfig> {
+    if (!isTauriRuntime()) {
+      return { gameId, executablePath: "", launchArgs: "", runner: "auto", boostEnabled: true };
+    }
+    return invoke<GameLaunchConfig>("get_game_launch_config", { gameId });
+  },
+
+  async saveGameLaunchConfig(config: GameLaunchConfig): Promise<GameLaunchConfig> {
+    if (!isTauriRuntime()) return config;
+    return invoke<GameLaunchConfig>("save_game_launch_config", { config });
+  },
+
+  async listTransfers(): Promise<RustTransferSnapshot[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<RustTransferSnapshot[]>("list_transfers");
+  },
+
+  isDesktopRuntime(): boolean {
+    return isTauriRuntime();
   },
 
   async launchGameProcess(args: {

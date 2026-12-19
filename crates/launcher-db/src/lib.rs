@@ -54,7 +54,37 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS game_launch_configs (
+    game_id TEXT PRIMARY KEY,
+    executable_path TEXT NOT NULL DEFAULT '',
+    launch_args TEXT NOT NULL DEFAULT '',
+    runner TEXT NOT NULL DEFAULT 'auto',
+    boost_enabled INTEGER NOT NULL DEFAULT 1
+);
 "#;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameLaunchConfig {
+    pub game_id: String,
+    pub executable_path: String,
+    pub launch_args: String,
+    pub runner: String,
+    pub boost_enabled: bool,
+}
+
+impl GameLaunchConfig {
+    pub fn default_for(game_id: &str) -> Self {
+        Self {
+            game_id: game_id.to_string(),
+            executable_path: String::new(),
+            launch_args: String::new(),
+            runner: "auto".into(),
+            boost_enabled: true,
+        }
+    }
+}
 
 /// Thread-safe SQLite database handle using WAL mode and forward-only migrations.
 pub struct Database {
@@ -348,6 +378,51 @@ impl Database {
         .map_err(|e| LauncherError::Database(e.to_string()))?;
         Ok(())
     }
+
+    pub fn get_launch_config(&self, game_id: &str) -> Result<GameLaunchConfig, LauncherError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        let row: Option<GameLaunchConfig> = conn
+            .query_row(
+                "SELECT game_id, executable_path, launch_args, runner, boost_enabled FROM game_launch_configs WHERE game_id = ?1",
+                params![game_id],
+                |r| {
+                    Ok(GameLaunchConfig {
+                        game_id: r.get(0)?,
+                        executable_path: r.get(1)?,
+                        launch_args: r.get(2)?,
+                        runner: r.get(3)?,
+                        boost_enabled: r.get::<_, i32>(4)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
+        Ok(row.unwrap_or_else(|| GameLaunchConfig::default_for(game_id)))
+    }
+
+    pub fn save_launch_config(&self, cfg: &GameLaunchConfig) -> Result<(), LauncherError> {
+        let conn = self.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            r#"
+            INSERT INTO game_launch_configs (game_id, executable_path, launch_args, runner, boost_enabled)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(game_id) DO UPDATE SET
+                executable_path = excluded.executable_path,
+                launch_args = excluded.launch_args,
+                runner = excluded.runner,
+                boost_enabled = excluded.boost_enabled
+            "#,
+            params![
+                cfg.game_id,
+                cfg.executable_path,
+                cfg.launch_args,
+                cfg.runner,
+                cfg.boost_enabled as i32
+            ],
+        )
+        .map_err(|e| LauncherError::Database(e.to_string()))?;
+        Ok(())
+    }
 }
 
 fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
@@ -418,6 +493,16 @@ mod tests {
         s.active_theme = "steam-classic".into();
         s.steam_compact_header = true;
         db.save_settings(&s).expect("save");
+
+        let mut cfg = db.get_launch_config("hollow-knight").expect("default cfg");
+        assert_eq!(cfg.runner, "auto");
+        assert!(cfg.boost_enabled);
+        cfg.executable_path = "/games/hk/hollow_knight".into();
+        cfg.launch_args = "-vulkan".into();
+        cfg.runner = "umu-proton".into();
+        db.save_launch_config(&cfg).expect("save cfg");
+        let loaded = db.get_launch_config("hollow-knight").expect("load cfg");
+        assert_eq!(loaded, cfg);
 
         let loaded = db.get_settings().expect("reload");
         assert_eq!(loaded.active_theme, "steam-classic");

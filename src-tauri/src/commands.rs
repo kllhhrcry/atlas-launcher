@@ -1,5 +1,5 @@
 use launcher_boost::{BoostState, GameBooster};
-use launcher_db::Database;
+use launcher_db::{Database, GameLaunchConfig};
 use launcher_domain::{AppSettings, Game, GamePalette, SanitizedCss, SourceFeed, ThemeManifest};
 use launcher_downloads::{
     DownloadManager, TransferProtocol, TransferRequest, TransferSnapshot, TransferState,
@@ -249,6 +249,29 @@ pub fn start_http_download(
         }),
     );
     Ok(snap)
+}
+
+#[tauri::command]
+pub fn get_game_launch_config(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<GameLaunchConfig, String> {
+    state
+        .db
+        .get_launch_config(&game_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn save_game_launch_config(
+    state: State<'_, AppState>,
+    config: GameLaunchConfig,
+) -> Result<GameLaunchConfig, String> {
+    state
+        .db
+        .save_launch_config(&config)
+        .map_err(|e| e.to_string())?;
+    Ok(config)
 }
 
 #[tauri::command]

@@ -95,6 +95,8 @@ pub fn run() {
             commands::engage_game_boost,
             commands::disengage_game_boost,
             commands::start_http_download,
+            commands::get_game_launch_config,
+            commands::save_game_launch_config,
             commands::launch_game_process,
             commands::stop_game_process,
             commands::safe_uninstall_game,

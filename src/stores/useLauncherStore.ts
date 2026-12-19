@@ -70,12 +70,13 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
   toastText: null,
 
   async hydrate() {
-    const [games, sources, themes, plugins, settings] = await Promise.all([
+    const [games, sources, themes, plugins, settings, transfers] = await Promise.all([
       ipc.listGames(),
       ipc.listSources(),
       ipc.listThemes(),
       ipc.listPlugins(),
       ipc.getSettings(),
+      ipc.listTransfers(),
     ]);
     const route: RouteId = settings.activeTheme === "hearth-dark" ? "home" : "library";
     set({
@@ -86,7 +87,11 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
       settings,
       route,
       libraryHome: settings.activeTheme === "glass-dusk",
+      downloads: ipc.isDesktopRuntime() ? [] : INITIAL_DOWNLOADS,
     });
+    for (const snap of transfers) {
+      get().applyTransferEvent(snap);
+    }
   },
 
   async scanLocalLibraries() {
@@ -157,17 +162,52 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
         delete next[gameId];
         return { runningIds: next };
       });
-      void ipc.addPlaytimeSeconds(gameId, elapsedSec, game.playtimeSeconds).then((total) => {
+      void (async () => {
+        if (ipc.isDesktopRuntime()) {
+          try {
+            const realSec = await ipc.stopGameProcess(gameId);
+            const updated = await ipc.listGames();
+            set({ games: updated });
+            get().showToast(`Stopped ${game.title} (+${realSec}s recorded)`);
+            return;
+          } catch {
+            // Fall through to tracked playtime when launched without an OS executable path
+          }
+        }
+        const total = await ipc.addPlaytimeSeconds(gameId, elapsedSec, game.playtimeSeconds);
         set((s) => ({
           games: s.games.map((g) =>
             g.id === gameId ? { ...g, playtimeSeconds: total, lastPlayedLabel: "Just now" } : g
           ),
         }));
-      });
-      get().showToast(`Stopped ${game.title} (+${elapsedSec}s recorded)`);
+        get().showToast(`Stopped ${game.title} (+${elapsedSec}s recorded)`);
+      })();
     } else {
-      set((s) => ({ runningIds: { ...s.runningIds, [gameId]: Date.now() } }));
-      get().showToast(`Launching ${game.title}...`);
+      void (async () => {
+        if (ipc.isDesktopRuntime()) {
+          const cfg = await ipc.getGameLaunchConfig(gameId);
+          if (cfg.executablePath.trim()) {
+            try {
+              const args = cfg.launchArgs.trim() ? cfg.launchArgs.trim().split(/\s+/) : [];
+              const pid = await ipc.launchGameProcess({
+                gameId,
+                executable: cfg.executablePath.trim(),
+                args,
+                runner: cfg.runner,
+                boost: cfg.boostEnabled,
+              });
+              set((s) => ({ runningIds: { ...s.runningIds, [gameId]: Date.now() } }));
+              get().showToast(`Launched ${game.title} (PID ${pid})`);
+              return;
+            } catch (e) {
+              get().showToast(`Launch failed: ${String(e)}`);
+              return;
+            }
+          }
+        }
+        set((s) => ({ runningIds: { ...s.runningIds, [gameId]: Date.now() } }));
+        get().showToast(`Launching ${game.title}... (set executable in Properties for direct spawn)`);
+      })();
     }
   },
 
