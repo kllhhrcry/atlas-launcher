@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "atlas-launcher"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "keyring",
  "launcher-boost",
@@ -2085,7 +2085,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-boost"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "windows-sys 0.59.0",
@@ -2093,14 +2093,14 @@ dependencies = [
 
 [[package]]
 name = "launcher-bp-nav"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "launcher-db"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "launcher-domain",
  "rusqlite",
@@ -2110,7 +2110,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2118,7 +2118,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-downloads"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flate2",
  "launcher-domain",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-importers"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "launcher-domain",
  "serde",
@@ -2144,7 +2144,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-launch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "launcher-domain",
  "serde",
@@ -2152,7 +2152,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-metadata"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "image",
  "launcher-domain",
@@ -2164,7 +2164,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-pkg-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ed25519-dalek",
  "launcher-domain",
@@ -2176,7 +2176,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-plugins"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "launcher-domain",
  "launcher-pkg-cli",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-sources"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "launcher-domain",
  "reqwest 0.12.28",
@@ -2198,7 +2198,7 @@ dependencies = [
 
 [[package]]
 name = "launcher-themes"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "launcher-domain",
  "regex",
