@@ -1065,11 +1065,8 @@ pub fn start_torrent_download(
     if safe_game_id.is_empty() {
         return Err("Invalid game_id".into());
     }
-    let games_root = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| e.to_string())?
-        .join("games");
+    let app_data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let games_root = app_data.join("games");
     let dest_dir = games_root.join(&safe_game_id);
 
     let rpc = Aria2RpcConfig {
@@ -1077,6 +1074,7 @@ pub fn start_torrent_download(
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Aria2RpcConfig::default().endpoint),
         secret_token: rpc_secret.filter(|s| !s.trim().is_empty()),
+        bin_dir: Some(app_data.join("bin")),
     };
 
     let db_clone = Arc::clone(&state.db);
@@ -1104,14 +1102,17 @@ pub fn start_torrent_download(
 
 #[tauri::command]
 pub fn check_aria2_status(
+    app: AppHandle,
     rpc_endpoint: Option<String>,
     rpc_secret: Option<String>,
 ) -> Aria2StatusReport {
+    let bin_dir = app.path().app_data_dir().ok().map(|d| d.join("bin"));
     let cfg = Aria2RpcConfig {
         endpoint: rpc_endpoint
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| Aria2RpcConfig::default().endpoint),
         secret_token: rpc_secret.filter(|s| !s.trim().is_empty()),
+        bin_dir,
     };
     match cfg.ping() {
         Ok(ver) => Aria2StatusReport {
@@ -1120,9 +1121,13 @@ pub fn check_aria2_status(
             message: format!("aria2c RPC online (v{ver})"),
         },
         Err(_) => Aria2StatusReport {
-            available: false,
+            available: cfg!(target_os = "windows"),
             version: None,
-            message: "aria2c RPC idle (auto-spawns on magnet start if aria2c is installed)".into(),
+            message: if cfg!(target_os = "windows") {
+                "Built-in aria2c auto-installs on first torrent download".into()
+            } else {
+                "aria2c RPC idle (auto-spawns on magnet start)".into()
+            },
         },
     }
 }

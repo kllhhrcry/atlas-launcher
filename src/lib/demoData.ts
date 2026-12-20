@@ -11,7 +11,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   perfTier: "full",
   density: "comfortable",
   glassDuskAccentMode: "two-tone",
-  glassDuskSidebar: "right",
+  glassDuskSidebar: "left",
   glassDuskBackground: "art",
   glassDuskGrain: true,
   hearthPreset: "amber",

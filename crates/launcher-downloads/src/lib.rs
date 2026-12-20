@@ -938,6 +938,7 @@ mod tests {
         let cfg = Aria2RpcConfig {
             endpoint: "http://127.0.0.1:6800/jsonrpc".into(),
             secret_token: Some("sec".into()),
+            bin_dir: None,
         };
         let req = cfg.build_add_uri_request(
             "q1",
@@ -1085,6 +1086,7 @@ mod tests {
             Aria2RpcConfig {
                 endpoint: format!("http://127.0.0.1:{port}/jsonrpc"),
                 secret_token: None,
+                bin_dir: None,
             },
             Arc::new(move |snap| {
                 let _ = tx.send(snap);

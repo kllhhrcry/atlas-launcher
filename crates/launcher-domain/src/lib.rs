@@ -194,7 +194,7 @@ impl Default for AppSettings {
             perf_tier: PerformanceTier::Full,
             density: "comfortable".into(),
             glass_dusk_accent_mode: "two-tone".into(),
-            glass_dusk_sidebar: "right".into(),
+            glass_dusk_sidebar: "left".into(),
             glass_dusk_background: "art".into(),
             glass_dusk_grain: true,
             hearth_preset: "amber".into(),

@@ -266,12 +266,70 @@ export const App: React.FC = () => {
         </nav>
 
         <main data-slot="main-content">
-          {route === "home" && <HomePage />}
-          {route === "library" && <LibraryPage />}
-          {route === "sources" && <SourcesPage />}
-          {route === "downloads" && <DownloadsPage />}
-          {route === "extensions" && <ExtensionsPage />}
-          {route === "settings" && <SettingsPage />}
+          {settings.activeTheme === "glass-dusk" && route !== "library" ? (
+            <div className={`gd-with-left-rail ${settings.glassDuskSidebar === "right" ? "is-right" : ""}`}>
+              <aside className="gd-left-games-bar" aria-label="Your Games">
+                <div className="gd-rail-head">
+                  <button
+                    className="sb-home-btn"
+                    style={{ width: "100%" }}
+                    onClick={() => setRoute("library")}
+                  >
+                    <LayoutGrid size={13} />
+                    <span>Your Games</span>
+                    <span className="mono" style={{ marginLeft: "auto", fontSize: 11, color: "var(--fg-3)" }}>
+                      {games.length}
+                    </span>
+                  </button>
+                </div>
+                <div className="gd-rail-rows">
+                  {games.length === 0 ? (
+                    <div className="gd-rail-empty">
+                      <span>No games in library yet</span>
+                      <button
+                        className="btn-subtle"
+                        style={{ fontSize: 11.5, padding: "5px 10px" }}
+                        onClick={() => void scanLocalLibraries()}
+                      >
+                        Scan PC Games
+                      </button>
+                    </div>
+                  ) : (
+                    games.map((g) => (
+                      <button
+                        key={g.id}
+                        data-slot="library-row"
+                        data-installed={g.installed}
+                        data-running={Boolean(runningIds[g.id])}
+                        data-state={selectedGameId === g.id ? "selected" : "idle"}
+                        onClick={() => openGame(g.id)}
+                      >
+                        <img className="sb-ico" src={g.coverUrl || g.headerUrl} alt="" loading="lazy" />
+                        <span className="sb-name">{g.title}</span>
+                        {runningIds[g.id] && <span className="run-dot" />}
+                      </button>
+                    ))
+                  )}
+                </div>
+              </aside>
+              <div className="gd-main-pane">
+                {route === "home" && <HomePage />}
+                {route === "sources" && <SourcesPage />}
+                {route === "downloads" && <DownloadsPage />}
+                {route === "extensions" && <ExtensionsPage />}
+                {route === "settings" && <SettingsPage />}
+              </div>
+            </div>
+          ) : (
+            <>
+              {route === "home" && <HomePage />}
+              {route === "library" && <LibraryPage />}
+              {route === "sources" && <SourcesPage />}
+              {route === "downloads" && <DownloadsPage />}
+              {route === "extensions" && <ExtensionsPage />}
+              {route === "settings" && <SettingsPage />}
+            </>
+          )}
         </main>
 
         <footer data-slot="status-bar">

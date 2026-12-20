@@ -419,6 +419,32 @@ impl Database {
             .map_err(|e| LauncherError::Database(e.to_string()))?;
         }
 
+        if current_ver < 6 {
+            // Migrate default Glass Dusk sidebar placement from right -> left for existing installs
+            if let Ok(raw) = conn.query_row::<String, _, _>(
+                "SELECT value_json FROM settings WHERE key = 'app_settings'",
+                [],
+                |r| r.get(0),
+            ) {
+                if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+                    if parsed.glass_dusk_sidebar == "right" {
+                        parsed.glass_dusk_sidebar = "left".into();
+                        if let Ok(updated) = serde_json::to_string(&parsed) {
+                            let _ = conn.execute(
+                                "UPDATE settings SET value_json = ?1 WHERE key = 'app_settings'",
+                                params![updated],
+                            );
+                        }
+                    }
+                }
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (6, strftime('%s','now'))",
+                [],
+            )
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
+        }
+
         Ok(())
     }
 
@@ -1677,7 +1703,7 @@ mod tests {
         let db = Database::open_in_memory().expect("open");
         let mut s = db.get_settings().expect("default settings");
         assert_eq!(s.active_theme, "glass-dusk");
-        assert_eq!(s.glass_dusk_sidebar, "right");
+        assert_eq!(s.glass_dusk_sidebar, "left");
 
         s.active_theme = "steam-classic".into();
         s.steam_compact_header = true;

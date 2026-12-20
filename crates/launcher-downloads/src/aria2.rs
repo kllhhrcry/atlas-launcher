@@ -1,16 +1,36 @@
 use launcher_domain::LauncherError;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-/// Clean JSON-RPC 2.0 configuration for optional external/auto-spawned `aria2c`
+#[cfg(target_os = "windows")]
+use std::io::Cursor;
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const ARIA2_WIN64_ZIP_URL: &str =
+    "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip";
+
+const PUBLIC_BT_TRACKERS: &str = concat!(
+    "udp://tracker.opentrackr.org:1337/announce,",
+    "udp://open.stealth.si:80/announce,",
+    "udp://tracker.torrent.eu.org:451/announce,",
+    "udp://exodus.desync.com:6969/announce,",
+    "https://tracker.tamersunion.org:443/announce"
+);
+
+/// Clean JSON-RPC 2.0 configuration for external or auto-bootstrapped `aria2c`
 /// BitTorrent (`magnet:?`) and multi-connection HTTP engine.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Aria2RpcConfig {
     pub endpoint: String,
     pub secret_token: Option<String>,
+    #[serde(default)]
+    pub bin_dir: Option<PathBuf>,
 }
 
 impl Default for Aria2RpcConfig {
@@ -18,6 +38,7 @@ impl Default for Aria2RpcConfig {
         Self {
             endpoint: "http://127.0.0.1:6800/jsonrpc".into(),
             secret_token: None,
+            bin_dir: None,
         }
     }
 }
@@ -121,8 +142,140 @@ impl Aria2RpcConfig {
             .to_string())
     }
 
+    fn find_existing_aria2c(&self) -> Option<PathBuf> {
+        let exe_name = if cfg!(target_os = "windows") { "aria2c.exe" } else { "aria2c" };
+        if let Some(dir) = &self.bin_dir {
+            let local = dir.join(exe_name);
+            if local.is_file() {
+                return Some(local);
+            }
+        }
+        // Check PATH first
+        let mut probe = std::process::Command::new(exe_name);
+        probe
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        probe.creation_flags(0x0800_0000);
+        if probe.status().map(|s| s.success()).unwrap_or(false) {
+            return Some(PathBuf::from(exe_name));
+        }
+        // Check common Windows package manager install locations
+        #[cfg(target_os = "windows")]
+        {
+            let mut candidates: Vec<PathBuf> = vec![
+                PathBuf::from(r"C:\ProgramData\chocolatey\bin\aria2c.exe"),
+                PathBuf::from(r"C:\Program Files\aria2\aria2c.exe"),
+            ];
+            if let Some(profile) = std::env::var_os("USERPROFILE") {
+                candidates.push(PathBuf::from(&profile).join(r"scoop\shims\aria2c.exe"));
+            }
+            if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+                let winget_root = PathBuf::from(local_app).join(r"Microsoft\WinGet\Packages");
+                if let Ok(entries) = std::fs::read_dir(&winget_root) {
+                    for ent in entries.flatten() {
+                        let name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                        if name.starts_with("aria2.aria2") {
+                            if let Ok(sub) = std::fs::read_dir(ent.path()) {
+                                for s in sub.flatten() {
+                                    let p = s.path().join("aria2c.exe");
+                                    if p.is_file() {
+                                        candidates.push(p);
+                                    }
+                                }
+                            }
+                            let direct = ent.path().join("aria2c.exe");
+                            if direct.is_file() {
+                                candidates.push(direct);
+                            }
+                        }
+                    }
+                }
+            }
+            for c in candidates {
+                if c.is_file() {
+                    return Some(c);
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "windows")]
+    fn bootstrap_windows_aria2c(&self) -> Result<PathBuf, LauncherError> {
+        let bin_dir = self
+            .bin_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("atlas-launcher-bin"));
+        std::fs::create_dir_all(&bin_dir).map_err(|e| LauncherError::Io(e.to_string()))?;
+        let dest = bin_dir.join("aria2c.exe");
+        if dest.is_file() {
+            return Ok(dest);
+        }
+
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .user_agent("AtlasLauncher/0.2")
+            .build()
+            .map_err(|e| LauncherError::Io(e.to_string()))?;
+        let resp = client
+            .get(ARIA2_WIN64_ZIP_URL)
+            .send()
+            .map_err(|e| LauncherError::Io(format!("Failed to download aria2c for Windows: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(LauncherError::Io(format!(
+                "Failed to download aria2c (HTTP {})",
+                resp.status()
+            )));
+        }
+        let bytes = resp
+            .bytes()
+            .map_err(|e| LauncherError::Io(format!("Failed to read aria2c archive: {e}")))?;
+
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| LauncherError::Io(format!("Invalid aria2c zip archive: {e}")))?;
+        for idx in 0..archive.len() {
+            let mut entry = archive
+                .by_index(idx)
+                .map_err(|e| LauncherError::Io(e.to_string()))?;
+            let name = entry.name().to_ascii_lowercase();
+            if name.ends_with("/aria2c.exe") || name == "aria2c.exe" {
+                let tmp = bin_dir.join("aria2c.exe.part");
+                let mut out = std::fs::File::create(&tmp)
+                    .map_err(|e| LauncherError::Io(e.to_string()))?;
+                std::io::copy(&mut entry, &mut out)
+                    .map_err(|e| LauncherError::Io(e.to_string()))?;
+                drop(out);
+                std::fs::rename(&tmp, &dest)
+                    .map_err(|e| LauncherError::Io(e.to_string()))?;
+                return Ok(dest);
+            }
+        }
+        Err(LauncherError::Io(
+            "aria2c.exe was not found inside downloaded official aria2 release archive".into(),
+        ))
+    }
+
+    fn resolve_or_bootstrap_aria2c(&self) -> Result<PathBuf, LauncherError> {
+        if let Some(found) = self.find_existing_aria2c() {
+            return Ok(found);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            return self.bootstrap_windows_aria2c();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err(LauncherError::Io(
+                "aria2c is not installed. Install it via your package manager (e.g. `sudo apt install aria2` or `brew install aria2`) and retry.".into(),
+            ))
+        }
+    }
+
     /// Connects to an existing `aria2c` RPC daemon or auto-spawns a local loopback `aria2c`
-    /// process when targeting `127.0.0.1` / `localhost`.
+    /// process when targeting `127.0.0.1` / `localhost` (auto-bootstrapping `aria2c.exe` on Windows).
     pub fn ensure_daemon_or_connect(&self) -> Result<String, LauncherError> {
         if let Ok(ver) = self.ping() {
             return Ok(ver);
@@ -145,15 +298,21 @@ impl Aria2RpcConfig {
             .and_then(|p| p.parse::<u16>().ok())
             .unwrap_or(6800);
 
-        let mut cmd = std::process::Command::new("aria2c");
+        let aria2_bin = self.resolve_or_bootstrap_aria2c()?;
+
+        let mut cmd = std::process::Command::new(&aria2_bin);
         cmd.args([
             "--enable-rpc=true",
             "--rpc-listen-all=false",
             &format!("--rpc-listen-port={port}"),
             "--seed-time=0",
             "--enable-dht=true",
+            "--enable-dht6=true",
             "--bt-enable-lpd=true",
+            "--enable-peer-exchange=true",
+            "--bt-save-metadata=true",
             "--follow-torrent=mem",
+            &format!("--bt-tracker={PUBLIC_BT_TRACKERS}"),
             "--quiet=true",
         ]);
         if let Some(tok) = &self.secret_token {
@@ -162,19 +321,22 @@ impl Aria2RpcConfig {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x0800_0000);
 
-        cmd.spawn().map_err(|_| {
-            LauncherError::Io(
-                "aria2c is not installed or not running. Install aria2 (e.g. `winget install aria2.aria2` or `apt install aria2`) or start `aria2c --enable-rpc` to execute magnet/BitTorrent transfers.".into(),
-            )
+        cmd.spawn().map_err(|e| {
+            LauncherError::Io(format!(
+                "Failed to start aria2c ({}): {e}",
+                aria2_bin.display()
+            ))
         })?;
 
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(8);
         while Instant::now() < deadline {
             if let Ok(ver) = self.ping() {
                 return Ok(ver);
             }
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(150));
         }
 
         Err(LauncherError::Io(format!(
