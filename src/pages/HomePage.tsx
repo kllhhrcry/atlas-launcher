@@ -22,7 +22,21 @@ export const HomePage: React.FC = () => {
 
   const byId = (id: string) => games.find((g) => g.id === id) ?? games[0];
   const feat = byId(HERO_IDS[slideIdx]);
-  if (!feat) return null;
+  if (!feat) {
+    return (
+      <div className="scroll-area">
+        <div className="content-pad">
+          <div className="atlas-empty-box">
+            <strong style={{ fontSize: 16 }}>No games in your library yet</strong>
+            <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>
+              Open Library to scan installed PC games or add a local executable.
+            </span>
+            <button className="btn-accent" onClick={() => setRoute("library")}>Open Library Setup</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const stack = HERO_IDS.filter((id) => id !== feat.id).slice(0, 3).map(byId);
   const recent = ["celeste", "balatro", "stardew", "terraria"].map(byId);

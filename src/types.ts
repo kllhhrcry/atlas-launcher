@@ -77,6 +77,95 @@ export interface SourceFeed {
   manifestUrl: string;
   enabled: boolean;
   itemCount: number;
+  lastError?: string | null;
+  lastRefreshedAt?: number | null;
+}
+
+export interface SourceTransferOption {
+  protocol: "https" | "torrent" | string;
+  uri: string;
+  sha256?: string | null;
+  sizeBytes?: number | null;
+}
+
+export interface SourceCatalogItem {
+  id: string;
+  sourceId: string;
+  sourceName: string;
+  dedupKey: string;
+  title: string;
+  normalizedTitle: string;
+  steamAppId?: number | null;
+  version?: string | null;
+  uploadDate?: string | null;
+  sizeLabel?: string | null;
+  sizeBytes?: number | null;
+  transfers: SourceTransferOption[];
+}
+
+export interface SteamCatalogMatch {
+  appId: number;
+  title: string;
+  tinyImage: string;
+  coverUrl: string;
+  heroUrl: string;
+  headerUrl: string;
+  logoUrl: string;
+  metascore?: string | null;
+  priceLabel?: string | null;
+}
+
+export interface StoreGameCard {
+  dedupKey: string;
+  title: string;
+  normalizedTitle: string;
+  steamAppId?: number | null;
+  developer?: string | null;
+  releaseYear?: number | null;
+  summary?: string | null;
+  genres?: string[];
+  protonTier?: string | null;
+  metascore?: string | null;
+  coverUrl?: string | null;
+  headerUrl?: string | null;
+  heroUrl?: string | null;
+  logoUrl?: string | null;
+  sourceCount: number;
+  sourceNames: string[];
+  releaseCount: number;
+  latestUploadDate?: string | null;
+  sizeLabel?: string | null;
+  sizeBytes?: number | null;
+  hasHttps: boolean;
+  hasTorrent: boolean;
+}
+
+export interface ResolvedStoreArt {
+  normalizedTitle: string;
+  canonicalTitle?: string | null;
+  steamAppId?: number | null;
+  developer?: string | null;
+  releaseYear?: number | null;
+  summary?: string | null;
+  genres?: string[];
+  protonTier?: string | null;
+  metascore?: string | null;
+  coverUrl?: string | null;
+  headerUrl?: string | null;
+  heroUrl?: string | null;
+  logoUrl?: string | null;
+}
+
+export interface ProviderKeyStatus {
+  hasSteamgriddb: boolean;
+  hasIgdbClientId: boolean;
+  hasIgdbAccessToken: boolean;
+}
+
+export interface Aria2StatusReport {
+  available: boolean;
+  version?: string | null;
+  message: string;
 }
 
 export interface DownloadItem {
@@ -85,9 +174,11 @@ export interface DownloadItem {
   title: string;
   subtitle: string;
   protocol: "HTTPS" | "Torrent";
-  status: "downloading" | "paused";
+  status: "queued" | "downloading" | "paused" | "verifying" | "extracting" | "completed" | "failed";
   progress: number;
   speedMbps: number;
+  error?: string | null;
+  destinationDir?: string;
 }
 
 export type PluginCapability =

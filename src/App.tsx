@@ -7,7 +7,6 @@ import {
   Globe,
   Home,
   LayoutGrid,
-  Palette,
   PanelLeft,
   Search,
   Settings,
@@ -22,6 +21,7 @@ import { HomePage } from "./pages/HomePage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SourcesPage } from "./pages/SourcesPage";
+import { ipc } from "./lib/ipc";
 import { installSmoothWheelScroll } from "./lib/smoothScroll";
 import { useLauncherStore } from "./stores/useLauncherStore";
 
@@ -34,7 +34,6 @@ export const App: React.FC = () => {
   const selectedGameId = useLauncherStore((s) => s.selectedGameId);
   const selectedStoreGameId = useLauncherStore((s) => s.selectedStoreGameId);
   const navCollapsed = useLauncherStore((s) => s.navCollapsed);
-  const drawerOpen = useLauncherStore((s) => s.drawerOpen);
   const bpOpen = useLauncherStore((s) => s.bpOpen);
   const toastText = useLauncherStore((s) => s.toastText);
 
@@ -42,27 +41,24 @@ export const App: React.FC = () => {
   const setRoute = useLauncherStore((s) => s.setRoute);
   const openGame = useLauncherStore((s) => s.openGame);
   const toggleNavCollapsed = useLauncherStore((s) => s.toggleNavCollapsed);
-  const updateSettings = useLauncherStore((s) => s.updateSettings);
-  const setDrawerOpen = useLauncherStore((s) => s.setDrawerOpen);
   const setCmdOpen = useLauncherStore((s) => s.setCmdOpen);
   const setBpOpen = useLauncherStore((s) => s.setBpOpen);
   const tickDownloads = useLauncherStore((s) => s.tickDownloads);
   const applyTransferEvent = useLauncherStore((s) => s.applyTransferEvent);
   const handleGameExited = useLauncherStore((s) => s.handleGameExited);
+  const reloadSources = useLauncherStore((s) => s.reloadSources);
   const scanLocalLibraries = useLauncherStore((s) => s.scanLocalLibraries);
   const showToast = useLauncherStore((s) => s.showToast);
 
   useEffect(() => {
     void hydrate();
-    let cleanup = () => {};
-    void import("./lib/ipc").then(({ ipc }) => {
-      cleanup = ipc.subscribeRuntimeEvents({
-        onDownloadProgress: applyTransferEvent,
-        onGameExited: (ev) => handleGameExited(ev.gameId, ev.elapsedSeconds),
-      });
+    const cleanup = ipc.subscribeRuntimeEvents({
+      onDownloadProgress: applyTransferEvent,
+      onGameExited: (ev) => handleGameExited(ev.gameId, ev.elapsedSeconds),
+      onSourcesUpdated: () => void reloadSources(),
     });
     return () => cleanup();
-  }, [hydrate, applyTransferEvent, handleGameExited]);
+  }, [hydrate, applyTransferEvent, handleGameExited, reloadSources]);
 
   useEffect(() => {
     const id = setInterval(tickDownloads, 1000);
@@ -140,7 +136,7 @@ export const App: React.FC = () => {
               <button className="s-menu-btn">View</button>
               <button className="s-menu-btn" onClick={() => setRoute("library")}>Games</button>
               <button className="s-menu-btn" onClick={() => setRoute("downloads")}>Downloads</button>
-              <button className="s-menu-btn" onClick={() => showToast("Atlas Launcher v0.1.0 — Tauri 2 + Rust")}>Help</button>
+              <button className="s-menu-btn" onClick={() => showToast("Atlas Launcher v0.1.0 · Tauri 2 + Rust")}>Help</button>
             </div>
           </div>
 
@@ -153,39 +149,12 @@ export const App: React.FC = () => {
           </div>
 
           <div className="tb-right">
-            <div className="theme-pill" role="group" aria-label="Switch built-in theme">
-              <button
-                className={settings.activeTheme === "glass-dusk" ? "active" : ""}
-                onClick={() => void updateSettings({ activeTheme: "glass-dusk" })}
-              >
-                Glass Dusk
-              </button>
-              <button
-                className={settings.activeTheme === "steam-classic" ? "active" : ""}
-                onClick={() => void updateSettings({ activeTheme: "steam-classic" })}
-              >
-                Steam Classic
-              </button>
-              <button
-                className={settings.activeTheme === "hearth-dark" ? "active" : ""}
-                onClick={() => void updateSettings({ activeTheme: "hearth-dark" })}
-              >
-                Hearth
-              </button>
-            </div>
             <button
-              className={`tb-btn ${drawerOpen ? "active" : ""}`}
-              title="Theme Studio"
-              onClick={() => setDrawerOpen(!drawerOpen)}
+              className="tb-btn"
+              title="Quick Search (Ctrl+K)"
+              onClick={() => setCmdOpen(true)}
             >
-              <Palette size={14} />
-            </button>
-            <button
-              className={`tb-btn ${route === "settings" ? "active" : ""}`}
-              title="Settings"
-              onClick={() => setRoute("settings")}
-            >
-              <Settings size={14} />
+              <Search size={14} />
             </button>
             <button
               className={`tb-btn ${bpOpen ? "active" : ""}`}
@@ -193,6 +162,13 @@ export const App: React.FC = () => {
               onClick={() => setBpOpen(!bpOpen)}
             >
               <Gamepad2 size={15} />
+            </button>
+            <button
+              className={`tb-btn ${route === "settings" ? "active" : ""}`}
+              title="Settings"
+              onClick={() => setRoute("settings")}
+            >
+              <Settings size={14} />
             </button>
           </div>
         </header>

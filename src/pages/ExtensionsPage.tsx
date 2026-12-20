@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { PackagePlus, ShieldCheck } from "lucide-react";
 import { SandboxedPluginFrame } from "../components/SandboxedPluginFrame";
 import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
@@ -18,6 +19,7 @@ export const ExtensionsPage: React.FC = () => {
   const updateSettings = useLauncherStore((s) => s.updateSettings);
   const setDrawerOpen = useLauncherStore((s) => s.setDrawerOpen);
   const scanLocalLibraries = useLauncherStore((s) => s.scanLocalLibraries);
+  const installLpkgPlugin = useLauncherStore((s) => s.installLpkgPlugin);
   const showToast = useLauncherStore((s) => s.showToast);
 
   const [sandboxStatus, setSandboxStatus] = useState<string | null>(null);
@@ -30,6 +32,19 @@ export const ExtensionsPage: React.FC = () => {
       showToast(msg);
     } catch (e) {
       setSandboxStatus(String(e));
+    }
+  };
+
+  const handleInstallLpkg = async () => {
+    const picked = await ipc.pickFile({
+      title: "Select .lpkg Sandboxed Plugin Bundle",
+      filters: [{ name: "Atlas Plugin Bundles", extensions: ["lpkg", "zip"] }],
+    });
+    if (!picked) return;
+    try {
+      await installLpkgPlugin(picked);
+    } catch (err) {
+      showToast(String(err));
     }
   };
 
@@ -89,9 +104,24 @@ export const ExtensionsPage: React.FC = () => {
             <h2 className="sec-title">
               Sandboxed Plugins (Wasmtime WIT) <span className="sec-count">{plugins.length}</span>
             </h2>
-            <button className="btn-subtle" onClick={() => void runSelfTest()}>
-              Verify Wasmtime Sandbox
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              {ipc.isDesktopRuntime() && (
+                <button
+                  className="btn-accent"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                  onClick={() => void handleInstallLpkg()}
+                >
+                  <PackagePlus size={14} /> Install .lpkg Plugin...
+                </button>
+              )}
+              <button
+                className="btn-subtle"
+                style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+                onClick={() => void runSelfTest()}
+              >
+                <ShieldCheck size={14} /> Verify Wasmtime Sandbox
+              </button>
+            </div>
           </div>
           {sandboxStatus && (
             <div className="san-msg" style={{ marginBottom: 12 }}>

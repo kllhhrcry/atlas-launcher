@@ -1,7 +1,28 @@
 import React, { useState } from "react";
-import { Calendar, Clock, Download, Home, Info, LayoutGrid, Play, Search, Settings, Square, Star, Trophy } from "lucide-react";
+import {
+  Calendar,
+  Clock,
+  Download,
+  FolderPlus,
+  Gamepad2,
+  Globe,
+  HardDrive,
+  Home,
+  Image as ImageIcon,
+  Info,
+  LayoutGrid,
+  Play,
+  Plus,
+  Search,
+  Settings,
+  Square,
+  Star,
+  Trophy,
+} from "lucide-react";
+import { DownloadOptionsModal, type DownloadTarget } from "../components/DownloadOptionsModal";
 import { GamePropertiesModal } from "../components/GamePropertiesModal";
 import { PosterCard } from "../components/PosterCard";
+import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
 import type { Game } from "../types";
 
@@ -18,14 +39,112 @@ export const LibraryPage: React.FC = () => {
   const setLibraryView = useLauncherStore((s) => s.setLibraryView);
   const toggleRun = useLauncherStore((s) => s.toggleRun);
   const toggleFavorite = useLauncherStore((s) => s.toggleFavorite);
-  const queueDownload = useLauncherStore((s) => s.queueDownload);
   const refreshGameMetadata = useLauncherStore((s) => s.refreshGameMetadata);
+  const cacheGameArtwork = useLauncherStore((s) => s.cacheGameArtwork);
+  const scanLocalLibraries = useLauncherStore((s) => s.scanLocalLibraries);
+  const scanCustomFolder = useLauncherStore((s) => s.scanCustomFolder);
+  const addLocalGame = useLauncherStore((s) => s.addLocalGame);
+  const loadDemoLibrary = useLauncherStore((s) => s.loadDemoLibrary);
   const setRoute = useLauncherStore((s) => s.setRoute);
   const showToast = useLauncherStore((s) => s.showToast);
 
   const [sbMode, setSbMode] = useState<"all" | "installed" | "favorites">("all");
   const [sbQuery, setSbQuery] = useState("");
   const [propsGame, setPropsGame] = useState<Game | null>(null);
+  const [dlTarget, setDlTarget] = useState<DownloadTarget | null>(null);
+
+  const handleScanCustomFolder = async () => {
+    const folder = await ipc.pickFolder("Select Folder Containing Installed Games");
+    if (!folder) return;
+    try {
+      await scanCustomFolder(folder);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  const handleAddLocalExe = async () => {
+    const picked = await ipc.pickFile({
+      title: "Select Local Game Executable",
+      filters: [{ name: "Executables", extensions: ["exe", "sh", "x86_64", "AppImage", "bin"] }],
+    });
+    if (!picked) return;
+    const base = picked.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Local Game";
+    try {
+      await addLocalGame(base, picked);
+    } catch (err) {
+      showToast(String(err));
+    }
+  };
+
+  // First-Run Clean Library Onboarding when the user has 0 games yet
+  if (games.length === 0) {
+    return (
+      <div className="scroll-area">
+        <div className="content-pad" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "74vh" }}>
+          <div className="atlas-onboarding anim-in">
+            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Gamepad2 size={24} style={{ color: "var(--accent)" }} />
+              <h1 style={{ margin: 0, fontSize: 22, letterSpacing: "-0.02em" }}>Welcome to Atlas Launcher</h1>
+            </div>
+            <p style={{ margin: 0, color: "var(--fg-2)", fontSize: 13.5, lineHeight: 1.55, maxWidth: 520 }}>
+              Your library is clean and ready. Import games already installed on your PC, point Atlas at a local game folder, or add a JSON source feed.
+            </p>
+
+            <div className="atlas-onboarding-actions">
+              <button
+                className="atlas-onboard-card"
+                onClick={() => void scanLocalLibraries()}
+              >
+                <HardDrive size={18} style={{ color: "var(--accent)" }} />
+                <strong>Scan Installed PC Games</strong>
+                <span>Auto-detect Steam, Epic, GOG, Heroic, and Lutris libraries with executable discovery.</span>
+              </button>
+
+              <button
+                className="atlas-onboard-card"
+                onClick={() =>
+                  ipc.isDesktopRuntime()
+                    ? void handleAddLocalExe()
+                    : showToast("Native file picker is available in the desktop Tauri app")
+                }
+              >
+                <FolderPlus size={18} style={{ color: "var(--accent)" }} />
+                <strong>Add Local Game or Folder</strong>
+                <span>Pick any standalone game executable directly so Play works immediately.</span>
+              </button>
+
+              <button
+                className="atlas-onboard-card"
+                onClick={() => setRoute("sources")}
+              >
+                <Globe size={18} style={{ color: "var(--accent)" }} />
+                <strong>Add a JSON Source Feed</strong>
+                <span>Index Atlas v1 or flat community JSON feeds in SQLite FTS5 and browse mirrors.</span>
+              </button>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, paddingTop: 6, borderTop: "1px solid var(--line-1)", width: "100%" }}>
+              {ipc.isDesktopRuntime() ? (
+                <button className="btn-subtle" onClick={() => void handleScanCustomFolder()}>
+                  Scan Custom Folder...
+                </button>
+              ) : (
+                <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Desktop pickers activate in Tauri runtime</span>
+              )}
+              <button
+                className="tb-btn"
+                style={{ fontSize: 12, color: "var(--fg-2)" }}
+                onClick={() => void loadDemoLibrary()}
+              >
+                Explore with sample demo library
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const filtered = games.filter((g) => {
     if (sbMode === "installed" && !g.installed) return false;
@@ -71,7 +190,7 @@ export const LibraryPage: React.FC = () => {
               <div className="gd-stat">
                 <span className="gd-stat-k">On Disk, GB</span>
                 <span className="gd-stat-v">{totalGb}</span>
-                <span className="gd-stat-sub">≈ {Math.max(1, Math.round(totalGb / 12))} films</span>
+                <span className="gd-stat-sub">{installed.length} local installs</span>
               </div>
             </div>
           </div>
@@ -82,22 +201,26 @@ export const LibraryPage: React.FC = () => {
                 <div
                   key={g.id}
                   className="gd-seg"
-                  style={{ flex: g.playtimeSeconds, background: g.palette.accent }}
+                  style={{ flex: Math.max(1, g.playtimeSeconds), background: g.palette.accent }}
                   title={`${g.title} (${(g.playtimeSeconds / 3600).toFixed(1)} h)`}
                 />
               ))}
             </div>
             <span className="gd-seg-cap">
-              {topHours} h in top 6 · {totalHours} h across {games.length} games
+              {topHours} h in top {topSegs.length} · {totalHours} h across {games.length} games
             </span>
           </div>
 
           <div className="gd-continue anim-in" style={{ ["--stagger" as string]: 2 }} onClick={() => openGame(heroGame.id)}>
-            <img className="bg" src={heroGame.heroUrl} alt={heroGame.title} />
+            {heroGame.heroUrl && <img className="bg" src={heroGame.heroUrl} alt={heroGame.title} />}
             <div className="gd-continue-scrim" />
             <div className="gd-continue-body">
               <span className="gd-eyebrow">Continue</span>
-              <img className="gd-continue-logo" src={heroGame.logoUrl} alt={heroGame.title} />
+              {heroGame.logoUrl ? (
+                <img className="gd-continue-logo" src={heroGame.logoUrl} alt={heroGame.title} />
+              ) : (
+                <h2 style={{ margin: 0, fontSize: 28 }}>{heroGame.title}</h2>
+              )}
               <span className="gd-continue-meta">
                 {heroGame.lastPlayedLabel} · {(heroGame.playtimeSeconds / 3600).toFixed(1)} h played
               </span>
@@ -149,7 +272,11 @@ export const LibraryPage: React.FC = () => {
                   onClick={() => openGame(g.id)}
                 >
                   <div className="tilt-glare" />
-                  <img src={g.headerUrl} alt={g.title} loading="lazy" />
+                  {g.headerUrl ? (
+                    <img src={g.headerUrl} alt={g.title} loading="lazy" />
+                  ) : (
+                    <div style={{ width: "100%", height: "100%", background: "var(--bg-elevated)" }} />
+                  )}
                   <div className="wide-overlay">
                     <span className="wide-name">{g.title}</span>
                     <span className="wide-sub">
@@ -174,7 +301,11 @@ export const LibraryPage: React.FC = () => {
             {games.filter((g) => g.installed).slice(0, 4).map((g, i) => (
               <button key={g.id} className="wide-card tilt-card anim-in" style={{ ["--stagger" as string]: i }} onClick={() => openGame(g.id)}>
                 <div className="tilt-glare" />
-                <img src={g.headerUrl} alt={g.title} />
+                {g.headerUrl ? (
+                  <img src={g.headerUrl} alt={g.title} />
+                ) : (
+                  <div style={{ width: "100%", height: "100%", background: "var(--bg-elevated)" }} />
+                )}
                 <div className="wide-overlay">
                   <span className="wide-name">{g.title}</span>
                   <span className="wide-sub">{g.lastPlayedLabel} · {(g.playtimeSeconds / 3600).toFixed(1)} hrs</span>
@@ -198,10 +329,18 @@ export const LibraryPage: React.FC = () => {
     return (
       <div className="detail-pane">
         <section data-slot="game-hero">
-          <img className="hero-img" src={g.heroUrl} alt={g.title} />
+          {g.heroUrl ? (
+            <img className="hero-img" src={g.heroUrl} alt={g.title} />
+          ) : (
+            <div className="hero-img" style={{ background: "linear-gradient(135deg, var(--bg-surface), var(--bg-elevated))" }} />
+          )}
           <div className="detail-hero-scrim" />
           <div data-slot="game-hero-logo">
-            <img src={g.logoUrl} alt={g.title} />
+            {g.logoUrl ? (
+              <img src={g.logoUrl} alt={g.title} />
+            ) : (
+              <h1 style={{ margin: 0, fontSize: 34, fontWeight: 700, letterSpacing: "-0.02em" }}>{g.title}</h1>
+            )}
           </div>
         </section>
 
@@ -210,12 +349,20 @@ export const LibraryPage: React.FC = () => {
             data-slot="game-play-cta"
             data-state={ctaState}
             onClick={() => {
-              if (!g.installed) void queueDownload(g.id, "HTTPS");
-              else toggleRun(g.id);
+              if (!g.installed) {
+                setDlTarget({
+                  title: g.title,
+                  steamAppId: g.steamAppId,
+                  coverUrl: g.coverUrl,
+                  summary: g.summary,
+                });
+              } else {
+                toggleRun(g.id);
+              }
             }}
           >
             {running ? <Square size={14} fill="currentColor" /> : g.installed ? <Play size={15} fill="currentColor" /> : <Download size={15} />}
-            <span>{running ? "Stop" : g.installed ? "Play" : "Install"}</span>
+            <span>{running ? "Stop" : g.installed ? "Play" : "Download Options"}</span>
           </button>
 
           <div className="meta-stat">
@@ -255,10 +402,26 @@ export const LibraryPage: React.FC = () => {
         </section>
 
         <div className="sub-links">
-          <button onClick={() => setRoute("sources")}>Source Page</button>
+          <button
+            onClick={() =>
+              setDlTarget({
+                title: g.title,
+                steamAppId: g.steamAppId,
+                coverUrl: g.coverUrl,
+                summary: g.summary,
+              })
+            }
+          >
+            Download Options
+          </button>
           <button onClick={() => void refreshGameMetadata(g.id)}>Refresh Metadata</button>
-          <button onClick={() => showToast(`Compatibility: ${g.protonTier}`)}>Compatibility ({g.protonTier})</button>
-          <button onClick={() => showToast("Opened install directory")}>Browse Local Files</button>
+          <button
+            onClick={() => void cacheGameArtwork(g.id).catch((err) => showToast(String(err)))}
+            style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+          >
+            <ImageIcon size={12} /> Cache Art Offline
+          </button>
+          <button onClick={() => setPropsGame(g)}>Launch Properties</button>
         </div>
 
         <div className="detail-cols">
@@ -303,7 +466,13 @@ export const LibraryPage: React.FC = () => {
       data-state={!libraryHome && selectedGameId === g.id ? "selected" : "idle"}
       onClick={() => openGame(g.id)}
     >
-      <img className="sb-ico" src={g.coverUrl} alt="" loading="lazy" />
+      {g.coverUrl ? (
+        <img className="sb-ico" src={g.coverUrl} alt="" loading="lazy" />
+      ) : (
+        <span className="sb-ico" style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", background: "var(--bg-elevated)", fontSize: 10 }}>
+          {g.title.slice(0, 1).toUpperCase()}
+        </span>
+      )}
       <span className="sb-title">{g.title}</span>
       {runningIds[g.id] && <span className="run-dot" />}
     </button>
@@ -312,7 +481,7 @@ export const LibraryPage: React.FC = () => {
   return (
     <>
       <div className="lib-toolbar">
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
           <strong style={{ fontSize: 15 }}>Library</strong>
           <div className="filter-strip">
             <button className={`chip ${sbMode === "all" ? "active" : ""}`} onClick={() => setSbMode("all")}>All ({games.length})</button>
@@ -320,10 +489,30 @@ export const LibraryPage: React.FC = () => {
             <button className={`chip ${sbMode === "favorites" ? "active" : ""}`} onClick={() => setSbMode("favorites")}>Favorites</button>
           </div>
         </div>
-        <div data-slot="view-switcher">
-          <button className={`vs-btn ${libraryView === "pane" ? "active" : ""}`} onClick={() => setLibraryView("pane")}>2-Pane</button>
-          <button className={`vs-btn ${libraryView === "grid" ? "active" : ""}`} onClick={() => setLibraryView("grid")}>Cover Grid</button>
-          <button className={`vs-btn ${libraryView === "list" ? "active" : ""}`} onClick={() => setLibraryView("list")}>List</button>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {ipc.isDesktopRuntime() && (
+            <>
+              <button
+                className="btn-subtle"
+                style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, padding: "5px 9px" }}
+                onClick={() => void handleAddLocalExe()}
+              >
+                <Plus size={13} /> Add Game
+              </button>
+              <button
+                className="btn-subtle"
+                style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, padding: "5px 9px" }}
+                onClick={() => void handleScanCustomFolder()}
+              >
+                <FolderPlus size={13} /> Scan Folder
+              </button>
+            </>
+          )}
+          <div data-slot="view-switcher">
+            <button className={`vs-btn ${libraryView === "pane" ? "active" : ""}`} onClick={() => setLibraryView("pane")}>2-Pane</button>
+            <button className={`vs-btn ${libraryView === "grid" ? "active" : ""}`} onClick={() => setLibraryView("grid")}>Cover Grid</button>
+            <button className={`vs-btn ${libraryView === "list" ? "active" : ""}`} onClick={() => setLibraryView("list")}>List</button>
+          </div>
         </div>
       </div>
 
@@ -337,10 +526,10 @@ export const LibraryPage: React.FC = () => {
               {filtered.map((g) => (
                 <tr key={g.id} onClick={() => openGame(g.id)}>
                   <td style={{ color: "var(--fg-1)", fontWeight: 600, display: "flex", alignItems: "center", gap: 10 }}>
-                    <img className="sb-ico" style={{ width: 22, height: 22 }} src={g.coverUrl} alt="" />{g.title}
+                    {g.coverUrl && <img className="sb-ico" style={{ width: 22, height: 22 }} src={g.coverUrl} alt="" />}{g.title}
                   </td>
                   <td>{g.origin}</td><td>{g.protonTier}</td>
-                  <td className="mono">{g.installed ? g.sizeLabel : "—"}</td>
+                  <td className="mono">{g.installed ? g.sizeLabel : "-"}</td>
                   <td className="mono">{(g.playtimeSeconds / 3600).toFixed(1)}h</td>
                   <td>{g.lastPlayedLabel}</td>
                 </tr>
@@ -386,6 +575,7 @@ export const LibraryPage: React.FC = () => {
         </div>
       )}
       <GamePropertiesModal game={propsGame} onClose={() => setPropsGame(null)} />
+      <DownloadOptionsModal target={dlTarget} onClose={() => setDlTarget(null)} />
     </>
   );
 };

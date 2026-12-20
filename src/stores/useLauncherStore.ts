@@ -7,11 +7,13 @@ interface LauncherStore {
   games: Game[];
   runningIds: Record<string, number>;
   sources: SourceFeed[];
+  sourcesRevision: number;
   themes: ThemeManifest[];
   plugins: PluginManifest[];
   downloads: DownloadItem[];
   settings: AppSettings;
   route: RouteId;
+  settingsTab: "sources" | "appearance" | "library" | "runners" | "metadata";
   selectedGameId: string;
   libraryHome: boolean;
   libraryView: "pane" | "grid" | "list";
@@ -24,9 +26,25 @@ interface LauncherStore {
 
   hydrate: () => Promise<void>;
   scanLocalLibraries: () => Promise<void>;
+  scanCustomFolder: (folderPath: string) => Promise<void>;
+  addLocalGame: (title: string, executablePath: string) => Promise<void>;
+  loadDemoLibrary: () => Promise<void>;
+  clearDemoGames: () => Promise<void>;
   refreshGameMetadata: (gameId: string) => Promise<void>;
-  importSourceManifest: (rawJson: string, url: string) => Promise<void>;
+  cacheGameArtwork: (gameId: string) => Promise<void>;
+  importSourceManifest: (rawJson: string, url: string) => Promise<number>;
+  importSourceManifestFile: (path: string) => Promise<number>;
+  importSourceManifestFiles: (paths: string[]) => Promise<{ importedCount: number; totalItems: number; errors: string[] }>;
+  fetchSourceManifestUrl: (url: string) => Promise<number>;
+  fetchSourceManifestUrls: (rawInput: string) => Promise<{ importedCount: number; totalItems: number; errors: string[] }>;
+  refreshSourceFeed: (sourceId: string) => Promise<void>;
+  refreshAllSourceFeeds: () => Promise<{ importedCount: number; errors: string[] }>;
+  reloadSources: () => Promise<void>;
+  deleteSourceFeed: (sourceId: string) => Promise<void>;
+  toggleSourceFeed: (sourceId: string, enabled: boolean) => Promise<void>;
+  installLpkgPlugin: (path: string) => Promise<void>;
   setRoute: (route: RouteId) => void;
+  openSettingsTab: (tab: "sources" | "appearance" | "library" | "runners" | "metadata") => void;
   openGame: (gameId: string) => void;
   setLibraryHome: (val: boolean) => void;
   setLibraryView: (view: "pane" | "grid" | "list") => void;
@@ -36,10 +54,22 @@ interface LauncherStore {
   toggleFavorite: (gameId: string) => Promise<void>;
   queueDownload: (gameId: string, protocol: "HTTPS" | "Torrent") => Promise<void>;
   startRealDownload: (gameId: string, title: string, url: string, expectedSha256?: string) => Promise<void>;
+  startTorrentDownload: (gameId: string, title: string, magnetUri: string, rpcEndpoint?: string, rpcSecret?: string) => Promise<void>;
+  addCatalogGameAndDownload: (args: {
+    title: string;
+    steamAppId?: number | null;
+    summary?: string | null;
+    sizeLabel?: string | null;
+    sizeBytes?: number | null;
+    protocol: "https" | "torrent";
+    uri: string;
+    sha256?: string | null;
+  }) => Promise<void>;
   applyTransferEvent: (snap: RustTransferSnapshot) => void;
   handleGameExited: (gameId: string, elapsedSeconds: number) => void;
   safeUninstall: (gameId: string) => Promise<void>;
   toggleDownload: (dlId: string) => void;
+  cancelDownload: (dlId: string) => Promise<void>;
   tickDownloads: () => void;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   setDrawerOpen: (open: boolean) => void;
@@ -51,14 +81,16 @@ interface LauncherStore {
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useLauncherStore = create<LauncherStore>((set, get) => ({
-  games: FALLBACK_GAMES,
+  games: ipc.isDesktopRuntime() ? [] : FALLBACK_GAMES,
   runningIds: {},
-  sources: FALLBACK_SOURCES,
+  sources: ipc.isDesktopRuntime() ? [] : FALLBACK_SOURCES,
+  sourcesRevision: 0,
   themes: FALLBACK_THEMES,
   plugins: [],
-  downloads: INITIAL_DOWNLOADS,
+  downloads: ipc.isDesktopRuntime() ? [] : INITIAL_DOWNLOADS,
   settings: DEFAULT_SETTINGS,
   route: "library",
+  settingsTab: "sources",
   selectedGameId: "hollow-knight",
   libraryHome: true,
   libraryView: "pane",
@@ -78,16 +110,20 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
       ipc.getSettings(),
       ipc.listTransfers(),
     ]);
-    const route: RouteId = settings.activeTheme === "hearth-dark" ? "home" : "library";
+    const isDesktop = ipc.isDesktopRuntime();
+    const resolvedGames = isDesktop ? games : games.length ? games : FALLBACK_GAMES;
+    const route: RouteId =
+      resolvedGames.length === 0 ? "library" : settings.activeTheme === "hearth-dark" ? "home" : "library";
     set({
-      games: games.length ? games : FALLBACK_GAMES,
+      games: resolvedGames,
+      selectedGameId: resolvedGames[0]?.id ?? "",
       sources,
       themes,
       plugins,
       settings,
       route,
       libraryHome: settings.activeTheme === "glass-dusk",
-      downloads: ipc.isDesktopRuntime() ? [] : INITIAL_DOWNLOADS,
+      downloads: isDesktop ? [] : INITIAL_DOWNLOADS,
     });
     for (const snap of transfers) {
       get().applyTransferEvent(snap);
@@ -96,12 +132,62 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
 
   async scanLocalLibraries() {
     const report = await ipc.scanLocalLibraries();
-    set({ games: report.games });
+    set({
+      games: report.games,
+      selectedGameId: report.games[0]?.id ?? get().selectedGameId,
+    });
     get().showToast(
       report.discovered > 0
-        ? `Imported ${report.discovered} local Steam/Epic game(s)`
-        : "Library scan complete — no new Steam/Epic installs found"
+        ? `Imported ${report.discovered} local game(s) from Steam, Epic, GOG, Heroic, and Lutris`
+        : "Library scan complete. No new installed games found."
     );
+  },
+
+  async scanCustomFolder(folderPath) {
+    const report = await ipc.scanCustomFolder(folderPath);
+    set({
+      games: report.games,
+      selectedGameId: report.games[0]?.id ?? get().selectedGameId,
+    });
+    get().showToast(
+      report.discovered > 0
+        ? `Imported ${report.discovered} game(s) from folder`
+        : "No executable game folders detected in selected directory"
+    );
+  },
+
+  async addLocalGame(title, executablePath) {
+    const game = await ipc.addLocalGame(title, executablePath);
+    set((s) => ({
+      games: [game, ...s.games.filter((x) => x.id !== game.id)],
+      selectedGameId: game.id,
+      route: "library",
+      libraryHome: false,
+    }));
+    get().showToast(`Added "${game.title}" with direct launch configured`);
+  },
+
+  async loadDemoLibrary() {
+    const games = await ipc.loadDemoLibrary();
+    const sources = await ipc.listSources();
+    set({
+      games,
+      sources,
+      selectedGameId: games[0]?.id ?? "",
+      libraryHome: get().settings.activeTheme === "glass-dusk",
+    });
+    get().showToast(`Loaded ${games.length} sample demo games and sample feeds`);
+  },
+
+  async clearDemoGames() {
+    const games = await ipc.clearDemoGames();
+    const sources = await ipc.listSources();
+    set({
+      games,
+      sources,
+      selectedGameId: games[0]?.id ?? "",
+    });
+    get().showToast("Cleared sample demo library");
   },
 
   async refreshGameMetadata(gameId) {
@@ -114,16 +200,127 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
     get().showToast(`Refreshed metadata for ${updated.title} (${updated.protonTier})`);
   },
 
+  async cacheGameArtwork(gameId) {
+    const cur = get().games.find((g) => g.id === gameId);
+    if (!cur) return;
+    const res = await ipc.cacheGameArtwork(gameId, cur);
+    set((s) => ({
+      games: s.games.map((g) => (g.id === gameId ? { ...res.game, coverUrl: res.cachedThumbUrl || res.game.coverUrl } : g)),
+    }));
+    get().showToast(`Cached 360px offline cover & extracted two-tone palette for ${cur.title}`);
+  },
+
   async importSourceManifest(rawJson, url) {
     const report = await ipc.importSourceManifestJson(rawJson, url);
     set((s) => ({
       sources: [...s.sources.filter((x) => x.id !== report.source.id), report.source],
+      sourcesRevision: s.sourcesRevision + 1,
     }));
-    get().showToast(`Added source "${report.source.name}" (${report.unifiedCount} unified game(s))`);
+    get().showToast(`Added feed "${report.source.name}" (${report.indexedCount} indexed entries)`);
+    return report.indexedCount;
+  },
+
+  async importSourceManifestFile(path) {
+    const report = await ipc.importSourceManifestFile(path);
+    set((s) => ({
+      sources: [...s.sources.filter((x) => x.id !== report.source.id), report.source],
+      sourcesRevision: s.sourcesRevision + 1,
+    }));
+    get().showToast(`Imported "${report.source.name}" (${report.indexedCount} indexed entries)`);
+    return report.indexedCount;
+  },
+
+  async importSourceManifestFiles(paths) {
+    const batch = await ipc.importSourceManifestFiles(paths);
+    const sources = await ipc.listSources();
+    const totalItems = batch.imported.reduce((sum, r) => sum + r.indexedCount, 0);
+    set((s) => ({ sources, sourcesRevision: s.sourcesRevision + 1 }));
+    get().showToast(
+      `Imported ${batch.imported.length} feed(s) (${totalItems} indexed entries)` +
+        (batch.errors.length ? ` · ${batch.errors.length} error(s)` : "")
+    );
+    return { importedCount: batch.imported.length, totalItems, errors: batch.errors };
+  },
+
+  async fetchSourceManifestUrl(url) {
+    const report = await ipc.fetchSourceManifestUrl(url);
+    set((s) => ({
+      sources: [...s.sources.filter((x) => x.id !== report.source.id), report.source],
+      sourcesRevision: s.sourcesRevision + 1,
+    }));
+    get().showToast(`Fetched "${report.source.name}" (${report.indexedCount} indexed entries)`);
+    return report.indexedCount;
+  },
+
+  async fetchSourceManifestUrls(rawInput) {
+    const batch = await ipc.fetchSourceManifestUrls(rawInput);
+    const sources = await ipc.listSources();
+    const totalItems = batch.imported.reduce((sum, r) => sum + r.indexedCount, 0);
+    set((s) => ({ sources, sourcesRevision: s.sourcesRevision + 1 }));
+    get().showToast(
+      `Auto-fetched ${batch.imported.length} source(s) (${totalItems} indexed entries)` +
+        (batch.errors.length ? ` · ${batch.errors.length} failed` : "")
+    );
+    return { importedCount: batch.imported.length, totalItems, errors: batch.errors };
+  },
+
+  async refreshSourceFeed(sourceId) {
+    const report = await ipc.refreshSourceFeed(sourceId);
+    set((s) => ({
+      sources: s.sources.map((x) => (x.id === report.source.id ? report.source : x)),
+      sourcesRevision: s.sourcesRevision + 1,
+    }));
+    get().showToast(`Refreshed "${report.source.name}" (${report.indexedCount} entries)`);
+  },
+
+  async refreshAllSourceFeeds() {
+    const batch = await ipc.refreshAllSourceFeeds();
+    const sources = await ipc.listSources();
+    set((s) => ({ sources, sourcesRevision: s.sourcesRevision + 1 }));
+    get().showToast(
+      `Synced ${batch.imported.length} source feed(s)` +
+        (batch.errors.length ? ` · ${batch.errors.length} failed` : "")
+    );
+    return { importedCount: batch.imported.length, errors: batch.errors };
+  },
+
+  async reloadSources() {
+    const sources = await ipc.listSources();
+    set((s) => ({ sources, sourcesRevision: s.sourcesRevision + 1 }));
+  },
+
+  async deleteSourceFeed(sourceId) {
+    const target = get().sources.find((s) => s.id === sourceId);
+    await ipc.deleteSourceFeed(sourceId);
+    set((s) => ({
+      sources: s.sources.filter((x) => x.id !== sourceId),
+      sourcesRevision: s.sourcesRevision + 1,
+    }));
+    get().showToast(`Removed source feed "${target?.name ?? sourceId}"`);
+  },
+
+  async toggleSourceFeed(sourceId, enabled) {
+    const updated = await ipc.toggleSourceFeed(sourceId, enabled);
+    set((s) => ({
+      sources: s.sources.map((x) => (x.id === sourceId ? updated : x)),
+      sourcesRevision: s.sourcesRevision + 1,
+    }));
+    get().showToast(`${enabled ? "Enabled" : "Disabled"} feed "${updated.name}"`);
+  },
+
+  async installLpkgPlugin(path) {
+    const installed = await ipc.installLpkgPlugin(path);
+    const plugins = await ipc.listPlugins();
+    set({ plugins });
+    get().showToast(`Installed sandboxed plugin "${installed.name}" v${installed.version}`);
   },
 
   setRoute(route) {
     set({ route, selectedStoreGameId: null });
+  },
+
+  openSettingsTab(settingsTab) {
+    set({ route: "settings", settingsTab, selectedStoreGameId: null });
   },
 
   openGame(gameId) {
@@ -171,7 +368,7 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
             get().showToast(`Stopped ${game.title} (+${realSec}s recorded)`);
             return;
           } catch {
-            // Fall through to tracked playtime when launched without an OS executable path
+            // Fall through when game has no spawned OS child PID
           }
         }
         const total = await ipc.addPlaytimeSeconds(gameId, elapsedSec, game.playtimeSeconds);
@@ -242,7 +439,7 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
   },
 
   async startRealDownload(gameId, title, url, expectedSha256) {
-    const id = `real-${Date.now()}`;
+    const id = `http-${Date.now()}`;
     const snap = await ipc.startHttpDownload({
       id,
       gameId,
@@ -252,33 +449,73 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
     });
     get().applyTransferEvent(snap);
     set({ route: "downloads" });
-    get().showToast(`Started real background HTTP download for ${title}`);
+    get().showToast(`Started HTTP download for ${title}`);
+  },
+
+  async startTorrentDownload(gameId, title, magnetUri, rpcEndpoint, rpcSecret) {
+    const id = `tor-${Date.now()}`;
+    const snap = await ipc.startTorrentDownload({
+      id,
+      gameId,
+      title,
+      magnetUri,
+      rpcEndpoint: rpcEndpoint?.trim() || null,
+      rpcSecret: rpcSecret?.trim() || null,
+    });
+    get().applyTransferEvent(snap);
+    set({ route: "downloads" });
+    get().showToast(`Started BitTorrent transfer for ${title}`);
+  },
+
+  async addCatalogGameAndDownload(args) {
+    const existing = get().games.find(
+      (g) => (args.steamAppId && g.steamAppId === args.steamAppId) || g.title.toLowerCase() === args.title.toLowerCase()
+    );
+    const game =
+      existing ??
+      (await ipc.addCatalogGameToLibrary({
+        title: args.title,
+        steamAppId: args.steamAppId,
+        summary: args.summary,
+        sizeLabel: args.sizeLabel,
+        sizeBytes: args.sizeBytes,
+      }));
+    if (!existing) {
+      set((s) => ({ games: [game, ...s.games.filter((x) => x.id !== game.id)] }));
+    }
+    if (args.protocol === "torrent" || args.uri.startsWith("magnet:?")) {
+      await get().startTorrentDownload(game.id, game.title, args.uri);
+    } else {
+      await get().startRealDownload(game.id, game.title, args.uri, args.sha256 ?? undefined);
+    }
   },
 
   applyTransferEvent(snap) {
-    const mbps = snap.speedBytesPerSec / (1024 * 1024);
-    const doneMb = (snap.downloadedBytes / (1024 * 1024)).toFixed(1);
-    const totalMb = snap.totalBytes ? `${(snap.totalBytes / (1024 * 1024)).toFixed(1)} MB` : "streaming";
-    const statusLabel =
-      snap.state === "extracting"
-        ? "Extracting .zip safely..."
-        : snap.state === "completed"
-          ? `Installed · ${doneMb} MB (${snap.destinationDir})`
-          : snap.state === "failed"
-            ? `Failed: ${snap.error ?? "unknown error"}`
-            : snap.state === "paused"
-              ? `Paused · ${doneMb} / ${totalMb} (resumes via HTTP Range)`
-              : `HTTPS · ${doneMb} / ${totalMb}`;
+    const mbps = snap.speedBytesPerSec / 1_000_000;
+    const label =
+      snap.state === "completed"
+        ? `Installed · ${snap.destinationDir}`
+        : snap.state === "extracting"
+        ? "Extracting archive safely..."
+        : snap.state === "failed"
+        ? `Failed: ${snap.error ?? "transfer error"}`
+        : snap.state === "paused"
+        ? `Paused · ${snap.destinationDir}`
+        : `${snap.protocol.toUpperCase()} · ${snap.destinationDir}`;
+
     const item: DownloadItem = {
       id: snap.id,
       gameId: snap.gameId,
       title: snap.title,
-      subtitle: statusLabel,
-      protocol: snap.protocol === "torrent" ? "Torrent" : "HTTPS",
-      status: snap.state === "downloading" || snap.state === "extracting" ? "downloading" : "paused",
+      subtitle: label,
+      protocol: snap.protocol === "https" ? "HTTPS" : "Torrent",
+      status: snap.state,
       progress: snap.progressPct,
-      speedMbps: mbps,
+      speedMbps: snap.state === "downloading" ? mbps : 0,
+      error: snap.error,
+      destinationDir: snap.destinationDir,
     };
+
     set((s) => {
       const exists = s.downloads.some((d) => d.id === snap.id);
       const downloads = exists
@@ -290,14 +527,16 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
           : s.games;
       return { downloads, games };
     });
+
     if (snap.state === "completed") {
-      get().showToast(`Installed ${snap.title} (verified & .atlas-managed stamped)`);
-    } else if (snap.state === "failed") {
-      get().showToast(`Download failed for ${snap.title}: ${snap.error ?? "error"}`);
+      get().showToast(`Finished installing ${snap.title}`);
+    } else if (snap.state === "failed" && snap.error) {
+      get().showToast(`Transfer failed for ${snap.title}: ${snap.error}`);
     }
   },
 
   handleGameExited(gameId, elapsedSeconds) {
+    const game = get().games.find((g) => g.id === gameId);
     set((s) => {
       const next = { ...s.runningIds };
       delete next[gameId];
@@ -310,8 +549,9 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
         ),
       };
     });
-    const title = get().games.find((g) => g.id === gameId)?.title ?? gameId;
-    get().showToast(`${title} exited (+${elapsedSeconds}s saved; Game Boost disengaged)`);
+    if (game) {
+      get().showToast(`${game.title} exited (+${elapsedSeconds}s recorded)`);
+    }
   },
 
   async safeUninstall(gameId) {
@@ -319,63 +559,89 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
     set((s) => ({
       games: s.games.map((g) => (g.id === gameId ? { ...g, installed: false } : g)),
     }));
-    const title = get().games.find((g) => g.id === gameId)?.title ?? gameId;
-    get().showToast(`Safely uninstalled ${title} (.atlas-managed verified)`);
+    get().showToast("Safely uninstalled managed game directory");
   },
 
   toggleDownload(dlId) {
-    const cur = get().downloads.find((d) => d.id === dlId);
-    if (cur && dlId.startsWith("real-")) {
-      if (cur.status === "downloading") void ipc.pauseTransfer(dlId);
-      else void ipc.resumeTransfer(dlId);
+    const target = get().downloads.find((d) => d.id === dlId);
+    if (!target) return;
+    if (target.status === "completed" || target.status === "failed") return;
+    const pausing = target.status === "downloading";
+    if (ipc.isDesktopRuntime()) {
+      void (pausing ? ipc.pauseTransfer(dlId) : ipc.resumeTransfer(dlId));
     }
     set((s) => ({
       downloads: s.downloads.map((d) =>
         d.id === dlId
           ? {
               ...d,
-              status: d.status === "downloading" ? "paused" : "downloading",
-              speedMbps: d.status === "downloading" ? 0 : d.id.startsWith("real-") ? d.speedMbps : 37.4,
+              status: pausing ? "paused" : "downloading",
+              speedMbps: pausing ? 0 : d.protocol === "HTTPS" ? 38.4 : 19.2,
             }
           : d
       ),
     }));
   },
 
+  async cancelDownload(dlId) {
+    if (ipc.isDesktopRuntime()) {
+      try {
+        await ipc.cancelTransfer(dlId);
+      } catch {
+        // Ignore if transfer already finished or removed
+      }
+    }
+    set((s) => ({
+      downloads: s.downloads.filter((d) => d.id !== dlId),
+    }));
+    get().showToast("Cancelled transfer");
+  },
+
   tickDownloads() {
+    if (ipc.isDesktopRuntime()) return;
     set((s) => ({
       downloads: s.downloads.map((d) => {
-        if (d.status !== "downloading" || d.id.startsWith("real-")) return d;
-        const speedMbps = Math.max(14, Math.min(54, d.speedMbps + (Math.random() - 0.48) * 6.2));
-        const progress = d.progress < 100 && Math.random() < 0.35 ? Math.min(100, d.progress + 1) : d.progress;
-        return { ...d, speedMbps, progress };
+        if (d.status !== "downloading") return d;
+        const nextP = d.progress >= 100 ? 100 : Math.min(100, d.progress + 1);
+        const speed = nextP >= 100 ? 0 : Math.max(8, +(d.speedMbps + (Math.random() - 0.5) * 6).toFixed(1));
+        return { ...d, progress: nextP, speedMbps: speed, status: nextP >= 100 ? "completed" : "downloading" };
       }),
     }));
   },
 
   async updateSettings(patch) {
     const merged = { ...get().settings, ...patch };
-    const saved = await ipc.saveSettings(merged);
-    const nextRoute: RouteId =
-      patch.activeTheme === "glass-dusk" || patch.activeTheme === "steam-classic"
-        ? get().route === "home"
-          ? "library"
-          : get().route
-        : get().route;
-    set({
-      settings: saved,
-      route: nextRoute,
-      libraryHome: patch.activeTheme === "glass-dusk" ? true : get().libraryHome,
-    });
+    set({ settings: merged });
+    if (patch.activeTheme) {
+      if (patch.activeTheme === "hearth-dark" && get().route === "library" && get().libraryHome) {
+        set({ route: "home" });
+      } else if (patch.activeTheme !== "hearth-dark" && get().route === "home") {
+        set({ route: "library", libraryHome: patch.activeTheme === "glass-dusk" });
+      }
+    }
+    try {
+      const saved = await ipc.saveSettings(merged);
+      set({ settings: saved });
+    } catch (err) {
+      get().showToast(String(err));
+    }
   },
 
-  setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
-  setCmdOpen: (cmdOpen) => set({ cmdOpen }),
-  setBpOpen: (bpOpen) => set({ bpOpen }),
+  setDrawerOpen(drawerOpen) {
+    set({ drawerOpen });
+  },
+
+  setCmdOpen(cmdOpen) {
+    set({ cmdOpen });
+  },
+
+  setBpOpen(bpOpen) {
+    set({ bpOpen });
+  },
 
   showToast(text) {
     set({ toastText: text });
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => set({ toastText: null }), 2400);
+    toastTimer = setTimeout(() => set({ toastText: null }), 3200);
   },
 }));

@@ -1,4 +1,4 @@
-import type { AppSettings, DownloadItem, Game, SourceFeed, ThemeManifest } from "../types";
+import type { AppSettings, DownloadItem, Game, SourceCatalogItem, SourceFeed, ThemeManifest } from "../types";
 
 const cdn = (id: number) => `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${id}`;
 
@@ -122,9 +122,84 @@ export const FALLBACK_THEMES: ThemeManifest[] = [
 ];
 
 export const FALLBACK_SOURCES: SourceFeed[] = [
-  { id: "nas-feed", name: "Personal NAS Feed", manifestUrl: "https://nas.local/atlas-manifest.json", enabled: true, itemCount: 12 },
-  { id: "indie-oss", name: "Indie Open-Source Catalog", manifestUrl: "https://catalog.example.org/open-games.json", enabled: true, itemCount: 48 },
-  { id: "community-mirror", name: "Verified Archive Mirror", manifestUrl: "https://mirrors.example.org/atlas-v1.json", enabled: true, itemCount: 24 },
+  { id: "nas-feed", name: "Personal NAS Feed", manifestUrl: "https://nas.local/atlas-manifest.json", enabled: true, itemCount: 3, lastError: null, lastRefreshedAt: null },
+  { id: "indie-oss", name: "Indie Open-Source Catalog", manifestUrl: "https://catalog.example.org/open-games.json", enabled: true, itemCount: 2, lastError: null, lastRefreshedAt: null },
+];
+
+export const FALLBACK_CATALOG_ITEMS: SourceCatalogItem[] = [
+  {
+    id: "nas-feed:0",
+    sourceId: "nas-feed",
+    sourceName: "Personal NAS Feed",
+    dedupKey: "steam:367520",
+    title: "Hollow Knight v1.5.78 (Linux + Windows Archive)",
+    normalizedTitle: "hollow knight",
+    steamAppId: 367520,
+    version: "1.5.78",
+    uploadDate: "2026-02-14",
+    sizeLabel: "9.1 GB",
+    sizeBytes: 9_770_000_000,
+    transfers: [{ protocol: "https", uri: "https://nas.local/games/hollow-knight-1.5.78.zip", sha256: null, sizeBytes: 9_770_000_000 }],
+  },
+  {
+    id: "nas-feed:1",
+    sourceId: "nas-feed",
+    sourceName: "Personal NAS Feed",
+    dedupKey: "steam:504230",
+    title: "Celeste v1.4.0.0 Portable",
+    normalizedTitle: "celeste",
+    steamAppId: 504230,
+    version: "1.4.0.0",
+    uploadDate: "2026-01-20",
+    sizeLabel: "1.4 GB",
+    sizeBytes: 1_500_000_000,
+    transfers: [{ protocol: "https", uri: "https://nas.local/games/celeste-1.4.zip", sha256: null, sizeBytes: 1_500_000_000 }],
+  },
+  {
+    id: "nas-feed:2",
+    sourceId: "nas-feed",
+    sourceName: "Personal NAS Feed",
+    dedupKey: "steam:2379780",
+    title: "Balatro v1.0.1o",
+    normalizedTitle: "balatro",
+    steamAppId: 2379780,
+    version: "1.0.1o",
+    uploadDate: "2026-02-01",
+    sizeLabel: "215 MB",
+    sizeBytes: 215_000_000,
+    transfers: [{ protocol: "https", uri: "https://nas.local/games/balatro-1.0.1o.zip", sha256: null, sizeBytes: 215_000_000 }],
+  },
+  {
+    id: "indie-oss:0",
+    sourceId: "indie-oss",
+    sourceName: "Indie Open-Source Catalog",
+    dedupKey: "title:veloren",
+    title: "Veloren v0.16 Open-Source Voxel RPG",
+    normalizedTitle: "veloren open source voxel rpg",
+    steamAppId: null,
+    version: "0.16",
+    uploadDate: "2026-03-01",
+    sizeLabel: "1.5 GB",
+    sizeBytes: 1_610_612_736,
+    transfers: [
+      { protocol: "https", uri: "https://catalog.example.org/veloren-0.16.zip", sha256: null, sizeBytes: 1_610_612_736 },
+      { protocol: "torrent", uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567", sha256: null, sizeBytes: 1_610_612_736 },
+    ],
+  },
+  {
+    id: "indie-oss:1",
+    sourceId: "indie-oss",
+    sourceName: "Indie Open-Source Catalog",
+    dedupKey: "title:0ad",
+    title: "0 A.D. Alpha 27 Empires Ascendant",
+    normalizedTitle: "0 a d alpha 27 empires ascendant",
+    steamAppId: null,
+    version: "0.27",
+    uploadDate: "2026-02-18",
+    sizeLabel: "3.2 GB",
+    sizeBytes: 3_435_973_836,
+    transfers: [{ protocol: "https", uri: "https://catalog.example.org/0ad-a27.tar.gz", sha256: null, sizeBytes: 3_435_973_836 }],
+  },
 ];
 
 export const INITIAL_DOWNLOADS: DownloadItem[] = [

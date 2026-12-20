@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { FolderOpen, X } from "lucide-react";
 import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
 import type { Game } from "../types";
@@ -39,6 +39,14 @@ export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
     });
   };
 
+  const browseExecutable = async () => {
+    const picked = await ipc.pickFile({
+      title: `Select executable for ${game.title}`,
+      filters: [{ name: "Executables", extensions: ["exe", "sh", "x86_64", "AppImage", "bin"] }],
+    });
+    if (picked) setExePath(picked);
+  };
+
   return (
     <div
       className="cmd-backdrop open"
@@ -46,23 +54,35 @@ export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="cmd-modal" role="dialog" aria-label={`Properties for ${game.title}`} style={{ width: 520 }}>
+      <div className="cmd-modal" role="dialog" aria-label={`Properties for ${game.title}`} style={{ width: 560, maxWidth: "92vw" }}>
         <div className="ed-head">
-          <strong style={{ fontSize: 14 }}>Properties — {game.title}</strong>
+          <strong style={{ fontSize: 14 }}>Properties · {game.title}</strong>
           <button className="win-btn" onClick={onClose} title="Close">
             <X size={14} />
           </button>
         </div>
 
         <div style={{ padding: 16, display: "flex", flexDirection: "column", gap: 12 }}>
-          <div className="kv-row">
+          <div className="kv-row" style={{ gap: 8 }}>
             <span>Custom Executable</span>
-            <input
-              value={exePath}
-              onChange={(e) => setExePath(e.target.value)}
-              placeholder={`Auto-detected (${game.origin})`}
-              style={{ background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "4px 8px", width: 250, fontSize: 12 }}
-            />
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input
+                value={exePath}
+                onChange={(e) => setExePath(e.target.value)}
+                placeholder={`Auto-detected (${game.origin})`}
+                style={{ background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "5px 8px", width: 225, fontSize: 12 }}
+              />
+              {ipc.isDesktopRuntime() && (
+                <button
+                  className="btn-subtle"
+                  style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "5px 8px", fontSize: 11.5 }}
+                  onClick={() => void browseExecutable()}
+                  title="Browse for game executable"
+                >
+                  <FolderOpen size={13} /> Browse
+                </button>
+              )}
+            </div>
           </div>
           <div className="kv-row">
             <span>Launch Arguments</span>
@@ -70,7 +90,7 @@ export const GamePropertiesModal: React.FC<Props> = ({ game, onClose }) => {
               value={launchArgs}
               onChange={(e) => setLaunchArgs(e.target.value)}
               placeholder="e.g. -vulkan -skipintro"
-              style={{ background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "4px 8px", width: 250, fontSize: 12 }}
+              style={{ background: "var(--bg-elevated)", border: "1px solid var(--line-2)", borderRadius: "var(--r-sm)", padding: "5px 8px", width: 260, fontSize: 12 }}
             />
           </div>
           <div className="kv-row">
