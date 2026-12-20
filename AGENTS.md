@@ -6,6 +6,8 @@ If you are an AI coding agent working on **Atlas Launcher**, read the handoff do
 2. `agents/RULES_AND_ARCHITECTURE.md` — Locked stack decisions, security/licensing rules, theming contract, and ruled-out approaches.
 3. `agents/KNOWN_GAPS_AND_ROADMAP.md` — Priority-ordered list of real bugs (starting with P0 Sources/Catalog persistence & UX) and remaining work to reach `v1.0`.
 4. `agents/CRATE_AND_IPC_MAP.md` — Complete map of all 13 Rust crates, SQLite schema, Tauri IPC commands, events, and GitHub Actions release pipeline.
+5. `agents/SKILLS_AND_ROLES.md` — Verified open-source Agent Skills (`npx skills add ...`) for every layer of this project + 4-agent specialist split.
+6. `agents/UI_CRAFT_AGENT.md` — Dedicated UI/UX craft playbook, anti-AI-slop rules, Sources/Onboarding redesign spec, visual QA checklist, and copy-paste UI agent prompt.
 
 ## Quick Verification Commands
 ```bash

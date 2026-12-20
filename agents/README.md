@@ -29,9 +29,11 @@ Atlas Launcher is a cross-platform (**Windows + Linux first-class**, macOS best-
 
 ## Reading Order for New Agents
 1. Read `agents/RULES_AND_ARCHITECTURE.md` to understand hard boundaries and design invariants.
-2. Read `agents/KNOWN_GAPS_AND_ROADMAP.md` and start at **P0 #1** (fixing Sources/Catalog persistence and Manage Feeds UX — the user's immediate pain point from testing `v0.1.0-alpha.2`).
-3. Use `agents/CRATE_AND_IPC_MAP.md` as a quick lookup while editing Rust crates, Tauri commands, React pages, or CI workflows.
-4. For historical design context and audited reference repos, see `DESIGN.md`, `launcher-architecture-plan.md`, and `docs/references/README.md`.
+2. Read `agents/SKILLS_AND_ROLES.md` to install the verified open-source skills for your role (UI Craft, Sources/Transfers, OS/Performance, or Security/Release).
+3. If touching any UI, read `agents/UI_CRAFT_AGENT.md` and `DESIGN.md` first.
+4. Read `agents/KNOWN_GAPS_AND_ROADMAP.md` and start at **P0 #1** (fixing Sources/Catalog persistence and Manage Feeds UX — the user's immediate pain point from testing `v0.1.0-alpha.2`).
+5. Use `agents/CRATE_AND_IPC_MAP.md` as a quick lookup while editing Rust crates, Tauri commands, React pages, or CI workflows.
+6. For historical design context and audited reference repos, see `DESIGN.md`, `launcher-architecture-plan.md`, and `docs/references/README.md`.
 
 ## Development & Release Commands
 ```bash
