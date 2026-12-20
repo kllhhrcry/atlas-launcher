@@ -1,1 +1,1 @@
-{"main-capability":{"identifier":"main-capability","description":"Least-privilege capability strictly bound to the local main launcher window.","local":true,"windows":["main"],"permissions":["core:default"]}}
+{"main-capability":{"identifier":"main-capability","description":"Least-privilege capability strictly bound to the local main launcher window.","local":true,"windows":["main"],"permissions":["core:default","dialog:default"]}}

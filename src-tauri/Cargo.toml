@@ -12,12 +12,14 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+keyring = "3"
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 launcher-domain = { path = "../crates/launcher-domain" }
 launcher-db = { path = "../crates/launcher-db" }
 launcher-themes = { path = "../crates/launcher-themes" }
-launcher-bp-nav = { path = "../crates/launcher-bp-nav" }
 launcher-importers = { path = "../crates/launcher-importers" }
 launcher-launch = { path = "../crates/launcher-launch" }
 launcher-boost = { path = "../crates/launcher-boost" }
