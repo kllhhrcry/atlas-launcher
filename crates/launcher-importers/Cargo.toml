@@ -7,3 +7,6 @@ edition.workspace = true
 launcher-domain = { path = "../launcher-domain" }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.52"

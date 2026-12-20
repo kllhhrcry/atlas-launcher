@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 launcher-domain = { path = "../launcher-domain" }
+launcher-pkg-cli = { path = "../launcher-pkg-cli" }
 serde.workspace = true
 serde_json.workspace = true
 wasmtime.workspace = true
+zip.workspace = true

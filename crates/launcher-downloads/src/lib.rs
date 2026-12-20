@@ -81,6 +81,8 @@ struct ManagedTransfer {
     snapshot: TransferSnapshot,
     stop_flag: Arc<AtomicBool>,
     callback: Option<ProgressCallback>,
+    aria2_cfg: Option<Aria2RpcConfig>,
+    aria2_gid: Option<String>,
 }
 
 /// Thread-safe download queue manager coordinating real background HTTP(S) downloads,
@@ -118,9 +120,201 @@ impl DownloadManager {
                 snapshot: snap.clone(),
                 stop_flag: Arc::new(AtomicBool::new(false)),
                 callback: None,
+                aria2_cfg: None,
+                aria2_gid: None,
             },
         );
         snap
+    }
+
+    /// Starts a real background BitTorrent / `magnet:?` transfer via `aria2c` JSON-RPC
+    /// (connecting to an existing daemon or auto-spawning a local loopback `aria2c`).
+    pub fn start_torrent_download(
+        &self,
+        req: TransferRequest,
+        rpc: Aria2RpcConfig,
+        on_event: ProgressCallback,
+    ) -> TransferSnapshot {
+        let snap = TransferSnapshot {
+            id: req.id.clone(),
+            game_id: req.game_id.clone(),
+            title: req.title.clone(),
+            protocol: TransferProtocol::Torrent,
+            state: TransferState::Downloading,
+            downloaded_bytes: 0,
+            total_bytes: None,
+            progress_pct: 0,
+            speed_bytes_per_sec: 0,
+            destination_dir: req.destination_dir.to_string_lossy().into_owned(),
+            error: None,
+        };
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut guard = self.items.lock().expect("dl manager mutex");
+            guard.insert(
+                req.id.clone(),
+                ManagedTransfer {
+                    request: req.clone(),
+                    snapshot: snap.clone(),
+                    stop_flag: Arc::clone(&stop_flag),
+                    callback: Some(Arc::clone(&on_event)),
+                    aria2_cfg: Some(rpc.clone()),
+                    aria2_gid: None,
+                },
+            );
+        }
+        on_event(snap.clone());
+        Self::spawn_aria2_worker(Arc::clone(&self.items), req, rpc, stop_flag, on_event);
+        snap
+    }
+
+    fn spawn_aria2_worker(
+        items: Arc<Mutex<HashMap<String, ManagedTransfer>>>,
+        req: TransferRequest,
+        rpc: Aria2RpcConfig,
+        stop_flag: Arc<AtomicBool>,
+        on_event: ProgressCallback,
+    ) {
+        std::thread::spawn(move || {
+            let id = req.id.clone();
+            let update_and_emit = |mutate: &dyn Fn(&mut TransferSnapshot)| {
+                let maybe_snap = {
+                    let mut guard = items.lock().expect("dl manager mutex");
+                    if let Some(m) = guard.get_mut(&id) {
+                        mutate(&mut m.snapshot);
+                        Some(m.snapshot.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(snap) = maybe_snap {
+                    on_event(snap);
+                }
+            };
+
+            if let Err(err) = std::fs::create_dir_all(&req.destination_dir) {
+                update_and_emit(&|s| {
+                    s.state = TransferState::Failed;
+                    s.error = Some(err.to_string());
+                });
+                return;
+            }
+
+            if let Err(err) = rpc.ensure_daemon_or_connect() {
+                update_and_emit(&|s| {
+                    s.state = TransferState::Failed;
+                    s.error = Some(err.to_string());
+                });
+                return;
+            }
+
+            let save_dir = req.destination_dir.to_string_lossy().into_owned();
+            let mut active_gid = match rpc.add_uri(&[req.uri.clone()], &save_dir) {
+                Ok(g) => g,
+                Err(err) => {
+                    update_and_emit(&|s| {
+                        s.state = TransferState::Failed;
+                        s.error = Some(err.to_string());
+                    });
+                    return;
+                }
+            };
+            {
+                let mut guard = items.lock().expect("dl manager mutex");
+                if let Some(m) = guard.get_mut(&id) {
+                    m.aria2_gid = Some(active_gid.clone());
+                }
+            }
+
+            loop {
+                if stop_flag.load(Ordering::Relaxed) {
+                    return;
+                }
+                match rpc.tell_status(&active_gid) {
+                    Ok(st) => {
+                        // Follow magnet metadata -> payload GID transition automatically.
+                        if let Some(next_gid) = st.followed_by.first() {
+                            if !next_gid.is_empty() && next_gid != &active_gid {
+                                active_gid = next_gid.clone();
+                                let mut guard = items.lock().expect("dl manager mutex");
+                                if let Some(m) = guard.get_mut(&id) {
+                                    m.aria2_gid = Some(active_gid.clone());
+                                }
+                                continue;
+                            }
+                        }
+
+                        let pct = if st.total_length > 0 {
+                            ((st.completed_length.saturating_mul(100)) / st.total_length).min(100)
+                                as u8
+                        } else {
+                            0
+                        };
+
+                        match st.status.as_str() {
+                            "complete" => {
+                                let _ = std::fs::write(
+                                    req.destination_dir.join(".atlas-managed"),
+                                    format!("atlas-managed:{}\n", req.game_id),
+                                );
+                                update_and_emit(&|s| {
+                                    s.state = TransferState::Completed;
+                                    s.downloaded_bytes = st.completed_length;
+                                    s.total_bytes = Some(st.total_length.max(st.completed_length));
+                                    s.progress_pct = 100;
+                                    s.speed_bytes_per_sec = 0;
+                                    s.error = None;
+                                });
+                                return;
+                            }
+                            "error" => {
+                                update_and_emit(&|s| {
+                                    s.state = TransferState::Failed;
+                                    s.speed_bytes_per_sec = 0;
+                                    s.error = Some(
+                                        st.error_message
+                                            .clone()
+                                            .unwrap_or_else(|| "aria2c transfer failed".into()),
+                                    );
+                                });
+                                return;
+                            }
+                            "removed" => {
+                                return;
+                            }
+                            "paused" => {
+                                update_and_emit(&|s| {
+                                    s.state = TransferState::Paused;
+                                    s.downloaded_bytes = st.completed_length;
+                                    s.total_bytes = (st.total_length > 0).then_some(st.total_length);
+                                    s.progress_pct = pct;
+                                    s.speed_bytes_per_sec = 0;
+                                });
+                            }
+                            _ => {
+                                update_and_emit(&|s| {
+                                    s.state = TransferState::Downloading;
+                                    s.downloaded_bytes = st.completed_length;
+                                    s.total_bytes = (st.total_length > 0).then_some(st.total_length);
+                                    s.progress_pct = pct;
+                                    s.speed_bytes_per_sec = st.download_speed;
+                                    s.error = None;
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        update_and_emit(&|s| {
+                            s.state = TransferState::Failed;
+                            s.speed_bytes_per_sec = 0;
+                            s.error = Some(err.to_string());
+                        });
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        });
     }
 
     /// Starts a real background OS thread that downloads `req.uri` via resumable HTTP(S),
@@ -154,6 +348,8 @@ impl DownloadManager {
                     snapshot: snap.clone(),
                     stop_flag: Arc::clone(&stop_flag),
                     callback: Some(Arc::clone(&on_event)),
+                    aria2_cfg: None,
+                    aria2_gid: None,
                 },
             );
         }
@@ -225,7 +421,7 @@ impl DownloadManager {
 
             match dl_res {
                 Ok(total_written) => {
-                    if filename.to_ascii_lowercase().ends_with(".zip") {
+                    if is_supported_archive(&filename) {
                         update_and_emit(&items, &id, &|s| {
                             s.state = TransferState::Extracting;
                             s.downloaded_bytes = total_written;
@@ -233,7 +429,7 @@ impl DownloadManager {
                             s.progress_pct = 100;
                             s.speed_bytes_per_sec = 0;
                         });
-                        if let Err(err) = extract_zip_safely(&archive_path, &dest_dir) {
+                        if let Err(err) = extract_archive_safely(&archive_path, &dest_dir) {
                             update_and_emit(&items, &id, &|s| {
                                 s.state = TransferState::Failed;
                                 s.error = Some(err.to_string());
@@ -275,36 +471,60 @@ impl DownloadManager {
     }
 
     pub fn pause(&self, id: &str) -> Result<TransferSnapshot, LauncherError> {
-        let mut guard = self.items.lock().expect("dl manager mutex");
-        let item = guard
-            .get_mut(id)
-            .ok_or_else(|| LauncherError::NotFound(id.into()))?;
-        item.stop_flag.store(true, Ordering::Relaxed);
-        item.snapshot.state = TransferState::Paused;
-        item.snapshot.speed_bytes_per_sec = 0;
-        let snap = item.snapshot.clone();
-        if let Some(cb) = &item.callback {
+        let (snap, aria2_target, cb) = {
+            let mut guard = self.items.lock().expect("dl manager mutex");
+            let item = guard
+                .get_mut(id)
+                .ok_or_else(|| LauncherError::NotFound(id.into()))?;
+            let aria2_target = match (&item.aria2_cfg, &item.aria2_gid) {
+                (Some(cfg), Some(gid)) => Some((cfg.clone(), gid.clone())),
+                _ => {
+                    item.stop_flag.store(true, Ordering::Relaxed);
+                    None
+                }
+            };
+            item.snapshot.state = TransferState::Paused;
+            item.snapshot.speed_bytes_per_sec = 0;
+            (item.snapshot.clone(), aria2_target, item.callback.clone())
+        };
+        if let Some((cfg, gid)) = aria2_target {
+            let _ = cfg.pause(&gid);
+        }
+        if let Some(cb) = cb {
             cb(snap.clone());
         }
         Ok(snap)
     }
 
     pub fn resume(&self, id: &str) -> Result<TransferSnapshot, LauncherError> {
-        let (snap, respawn) = {
+        let (snap, aria2_target, respawn) = {
             let mut guard = self.items.lock().expect("dl manager mutex");
             let item = guard
                 .get_mut(id)
                 .ok_or_else(|| LauncherError::NotFound(id.into()))?;
-            let new_stop = Arc::new(AtomicBool::new(false));
-            item.stop_flag = Arc::clone(&new_stop);
             item.snapshot.state = TransferState::Downloading;
             item.snapshot.error = None;
-            let respawn = item.callback.as_ref().map(|cb| {
-                (item.request.clone(), new_stop, Arc::clone(cb))
-            });
-            (item.snapshot.clone(), respawn)
+            if let (Some(cfg), Some(gid)) = (&item.aria2_cfg, &item.aria2_gid) {
+                (
+                    item.snapshot.clone(),
+                    Some((cfg.clone(), gid.clone(), item.callback.clone())),
+                    None,
+                )
+            } else {
+                let new_stop = Arc::new(AtomicBool::new(false));
+                item.stop_flag = Arc::clone(&new_stop);
+                let respawn = item.callback.as_ref().map(|cb| {
+                    (item.request.clone(), new_stop, Arc::clone(cb))
+                });
+                (item.snapshot.clone(), None, respawn)
+            }
         };
-        if let Some((req, stop_flag, cb)) = respawn {
+        if let Some((cfg, gid, cb)) = aria2_target {
+            let _ = cfg.unpause(&gid);
+            if let Some(cb) = cb {
+                cb(snap.clone());
+            }
+        } else if let Some((req, stop_flag, cb)) = respawn {
             cb(snap.clone());
             Self::spawn_http_worker(Arc::clone(&self.items), req, stop_flag, cb);
         }
@@ -312,11 +532,21 @@ impl DownloadManager {
     }
 
     pub fn cancel(&self, id: &str) -> Result<(), LauncherError> {
-        let mut guard = self.items.lock().expect("dl manager mutex");
-        let item = guard
-            .remove(id)
-            .ok_or_else(|| LauncherError::NotFound(id.into()))?;
-        item.stop_flag.store(true, Ordering::Relaxed);
+        let (stop_flag, aria2_target) = {
+            let mut guard = self.items.lock().expect("dl manager mutex");
+            let item = guard
+                .remove(id)
+                .ok_or_else(|| LauncherError::NotFound(id.into()))?;
+            let aria2_target = match (item.aria2_cfg, item.aria2_gid) {
+                (Some(cfg), Some(gid)) => Some((cfg, gid)),
+                _ => None,
+            };
+            (item.stop_flag, aria2_target)
+        };
+        stop_flag.store(true, Ordering::Relaxed);
+        if let Some((cfg, gid)) = aria2_target {
+            let _ = cfg.remove(&gid);
+        }
         Ok(())
     }
 
@@ -364,6 +594,133 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, LauncherError> {
 pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool, LauncherError> {
     let actual = compute_file_sha256(path)?;
     Ok(actual.eq_ignore_ascii_case(expected_hex.trim()))
+}
+
+/// Returns true if a filename uses a supported archive format (`.zip`, `.tar.gz`, `.tgz`, `.tar.zst`, `.tar`, `.7z`).
+pub fn is_supported_archive(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    lower.ends_with(".zip")
+        || lower.ends_with(".tar.gz")
+        || lower.ends_with(".tgz")
+        || lower.ends_with(".tar.zst")
+        || lower.ends_with(".tzst")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".7z")
+}
+
+/// Validates an archive entry relative path against Zip-Slip / Tar-Slip directory traversal.
+fn sanitize_archive_rel_path(rel: &Path) -> Result<PathBuf, LauncherError> {
+    let mut clean = PathBuf::new();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::Normal(seg) => clean.push(seg),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => {
+                return Err(LauncherError::Validation(format!(
+                    "blocked archive traversal path: {}",
+                    rel.display()
+                )));
+            }
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(LauncherError::Validation("empty archive entry path".into()));
+    }
+    Ok(clean)
+}
+
+/// Extracts `.zip`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst`, `.tar`, or `.7z` archives safely into `dest_dir`.
+pub fn extract_archive_safely(archive_path: &Path, dest_dir: &Path) -> Result<usize, LauncherError> {
+    let name = archive_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name.ends_with(".zip") {
+        extract_zip_safely(archive_path, dest_dir)
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        let file = File::open(archive_path).map_err(|e| LauncherError::Io(e.to_string()))?;
+        let dec = flate2::read::GzDecoder::new(file);
+        extract_tar_reader_safely(dec, dest_dir)
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+        let file = File::open(archive_path).map_err(|e| LauncherError::Io(e.to_string()))?;
+        let dec = zstd::stream::read::Decoder::new(file)
+            .map_err(|e| LauncherError::Validation(format!("bad zstd archive: {e}")))?;
+        extract_tar_reader_safely(dec, dest_dir)
+    } else if name.ends_with(".tar") {
+        let file = File::open(archive_path).map_err(|e| LauncherError::Io(e.to_string()))?;
+        extract_tar_reader_safely(file, dest_dir)
+    } else if name.ends_with(".7z") {
+        extract_7z_safely(archive_path, dest_dir)
+    } else {
+        Err(LauncherError::Validation(format!(
+            "unsupported archive format: {name}"
+        )))
+    }
+}
+
+fn extract_tar_reader_safely<R: Read>(reader: R, dest_dir: &Path) -> Result<usize, LauncherError> {
+    std::fs::create_dir_all(dest_dir).map_err(|e| LauncherError::Io(e.to_string()))?;
+    let mut archive = tar::Archive::new(reader);
+    let entries = archive
+        .entries()
+        .map_err(|e| LauncherError::Validation(format!("bad tar archive: {e}")))?;
+    let mut extracted = 0usize;
+    for entry_res in entries {
+        let mut entry =
+            entry_res.map_err(|e| LauncherError::Validation(format!("tar entry error: {e}")))?;
+        let raw_path = entry
+            .path()
+            .map_err(|e| LauncherError::Validation(format!("tar path error: {e}")))?;
+        let rel = sanitize_archive_rel_path(&raw_path)?;
+        let out_path = dest_dir.join(rel);
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_dir() {
+            std::fs::create_dir_all(&out_path).map_err(|e| LauncherError::Io(e.to_string()))?;
+        } else if entry_type.is_file() {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| LauncherError::Io(e.to_string()))?;
+            }
+            let mut out_file =
+                File::create(&out_path).map_err(|e| LauncherError::Io(e.to_string()))?;
+            io::copy(&mut entry, &mut out_file).map_err(|e| LauncherError::Io(e.to_string()))?;
+            extracted += 1;
+        }
+    }
+    Ok(extracted)
+}
+
+fn extract_7z_safely(archive_path: &Path, dest_dir: &Path) -> Result<usize, LauncherError> {
+    std::fs::create_dir_all(dest_dir).map_err(|e| LauncherError::Io(e.to_string()))?;
+    let mut extracted = 0usize;
+    let file = File::open(archive_path).map_err(|e| LauncherError::Io(e.to_string()))?;
+    let len = file
+        .metadata()
+        .map_err(|e| LauncherError::Io(e.to_string()))?
+        .len();
+    let mut reader = sevenz_rust::SevenZReader::new(file, len, sevenz_rust::Password::empty())
+        .map_err(|e| LauncherError::Validation(format!("bad 7z archive: {e}")))?;
+    reader
+        .for_each_entries(|entry, data_reader| {
+            let rel = sanitize_archive_rel_path(Path::new(entry.name()))
+                .map_err(|e| sevenz_rust::Error::other(e.to_string()))?;
+            let out_path = dest_dir.join(rel);
+            if entry.is_directory() {
+                std::fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut out_file = File::create(&out_path)?;
+                io::copy(data_reader, &mut out_file)?;
+                extracted += 1;
+            }
+            Ok(true)
+        })
+        .map_err(|e| LauncherError::Validation(format!("7z extract error: {e}")))?;
+    Ok(extracted)
 }
 
 /// Extracts a `.zip` archive into `dest_dir` with strict Zip-Slip path traversal protection.
@@ -605,5 +962,152 @@ mod tests {
         assert_eq!(mgr.resume("t1").unwrap().state, TransferState::Downloading);
         mgr.cancel("t1").unwrap();
         assert!(mgr.list().is_empty());
+    }
+
+    #[test]
+    fn extracts_tar_gz_and_tar_zst_and_blocks_traversal() {
+        let dir = std::env::temp_dir().join(format!("atlas-tar-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Valid .tar.gz
+        let tgz = dir.join("game.tar.gz");
+        {
+            let f = File::create(&tgz).unwrap();
+            let enc = flate2::write::GzEncoder::new(f, flate2::Compression::fast());
+            let mut b = tar::Builder::new(enc);
+            let mut hdr = tar::Header::new_gnu();
+            let payload = b"hello-tgz";
+            hdr.set_size(payload.len() as u64);
+            hdr.set_cksum();
+            b.append_data(&mut hdr, "bin/run.sh", &payload[..]).unwrap();
+            b.into_inner().unwrap().finish().unwrap();
+        }
+        let out_tgz = dir.join("out_tgz");
+        assert_eq!(extract_archive_safely(&tgz, &out_tgz).unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(out_tgz.join("bin/run.sh")).unwrap(),
+            "hello-tgz"
+        );
+
+        // Valid .tar.zst
+        let tzst = dir.join("game.tar.zst");
+        {
+            let f = File::create(&tzst).unwrap();
+            let enc = zstd::stream::write::Encoder::new(f, 1).unwrap().auto_finish();
+            let mut b = tar::Builder::new(enc);
+            let mut hdr = tar::Header::new_gnu();
+            let payload = b"hello-zst";
+            hdr.set_size(payload.len() as u64);
+            hdr.set_cksum();
+            b.append_data(&mut hdr, "data/game.pak", &payload[..]).unwrap();
+            b.finish().unwrap();
+        }
+        let out_zst = dir.join("out_zst");
+        assert_eq!(extract_archive_safely(&tzst, &out_zst).unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(out_zst.join("data/game.pak")).unwrap(),
+            "hello-zst"
+        );
+
+        // Path traversal guard check
+        assert!(sanitize_archive_rel_path(Path::new("../evil.sh")).is_err());
+        assert!(sanitize_archive_rel_path(Path::new("/etc/passwd")).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn executes_live_aria2_magnet_transfer_with_followed_by_handoff() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock aria2");
+        let port = listener.local_addr().unwrap().port();
+
+        let server = std::thread::spawn(move || {
+            let mut status_polls = 0u32;
+            for stream_res in listener.incoming().take(5) {
+                let mut stream = stream_res.expect("accept");
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        content_len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                reader.read_exact(&mut body).unwrap();
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let method = req["method"].as_str().unwrap_or("");
+                let resp_json = match method {
+                    "aria2.getVersion" => r#"{"id":"1","jsonrpc":"2.0","result":{"version":"1.37.0"}}"#.to_string(),
+                    "aria2.addUri" => r#"{"id":"2","jsonrpc":"2.0","result":"gid-meta"}"#.to_string(),
+                    "aria2.tellStatus" => {
+                        status_polls += 1;
+                        let gid = req["params"].as_array().unwrap().last().unwrap().as_str().unwrap();
+                        if gid == "gid-meta" {
+                            r#"{"id":"3","jsonrpc":"2.0","result":{"status":"complete","completedLength":"1024","totalLength":"1024","downloadSpeed":"0","followedBy":["gid-data"]}}"#.to_string()
+                        } else if status_polls <= 2 {
+                            r#"{"id":"3","jsonrpc":"2.0","result":{"status":"active","completedLength":"5000000","totalLength":"10000000","downloadSpeed":"2500000"}}"#.to_string()
+                        } else {
+                            r#"{"id":"3","jsonrpc":"2.0","result":{"status":"complete","completedLength":"10000000","totalLength":"10000000","downloadSpeed":"0"}}"#.to_string()
+                        }
+                    }
+                    _ => r#"{"id":"x","jsonrpc":"2.0","result":"OK"}"#.to_string(),
+                };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp_json.len()
+                );
+                stream.write_all(hdr.as_bytes()).unwrap();
+                stream.write_all(resp_json.as_bytes()).unwrap();
+            }
+        });
+
+        let dest = std::env::temp_dir().join(format!("atlas-aria2-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dest);
+
+        let mgr = DownloadManager::new();
+        let (tx, rx) = mpsc::channel::<TransferSnapshot>();
+        mgr.start_torrent_download(
+            TransferRequest {
+                id: "mag1".into(),
+                game_id: "veloren".into(),
+                title: "Veloren Magnet".into(),
+                protocol: TransferProtocol::Torrent,
+                uri: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567".into(),
+                destination_dir: dest.clone(),
+                expected_sha256: None,
+            },
+            Aria2RpcConfig {
+                endpoint: format!("http://127.0.0.1:{port}/jsonrpc"),
+                secret_token: None,
+            },
+            Arc::new(move |snap| {
+                let _ = tx.send(snap);
+            }),
+        );
+
+        let mut saw_mid = false;
+        let mut saw_done = false;
+        for _ in 0..16 {
+            let snap = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+            if snap.progress_pct == 50 {
+                saw_mid = true;
+            }
+            if snap.state == TransferState::Completed {
+                saw_done = true;
+                break;
+            }
+        }
+        server.join().unwrap();
+
+        assert!(saw_mid);
+        assert!(saw_done);
+        assert!(dest.join(".atlas-managed").is_file());
+        let _ = std::fs::remove_dir_all(&dest);
     }
 }

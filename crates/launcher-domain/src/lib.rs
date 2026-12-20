@@ -154,6 +154,136 @@ pub struct SourceFeed {
     pub manifest_url: String,
     pub enabled: bool,
     pub item_count: u32,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_refreshed_at: Option<i64>,
+}
+
+/// One validated transfer option attached to a persisted source catalog entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceTransferOption {
+    pub protocol: String,
+    pub uri: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+}
+
+/// Persisted game release entry indexed inside SQLite + FTS5 from any user source feed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceCatalogItem {
+    pub id: String,
+    pub source_id: String,
+    pub source_name: String,
+    pub dedup_key: String,
+    pub title: String,
+    pub normalized_title: String,
+    #[serde(default)]
+    pub steam_app_id: Option<u32>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub upload_date: Option<String>,
+    #[serde(default)]
+    pub size_label: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    pub transfers: Vec<SourceTransferOption>,
+}
+
+/// Deduplicated game card surfaced on the Store page across all enabled JSON source feeds,
+/// enriched with canonical Steam Store metadata cached in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreGameCard {
+    pub dedup_key: String,
+    pub title: String,
+    pub normalized_title: String,
+    #[serde(default)]
+    pub steam_app_id: Option<u32>,
+    #[serde(default)]
+    pub developer: Option<String>,
+    #[serde(default)]
+    pub release_year: Option<u16>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub proton_tier: Option<String>,
+    #[serde(default)]
+    pub metascore: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub header_url: Option<String>,
+    #[serde(default)]
+    pub hero_url: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    pub source_count: u32,
+    pub source_names: Vec<String>,
+    pub release_count: u32,
+    #[serde(default)]
+    pub latest_upload_date: Option<String>,
+    #[serde(default)]
+    pub size_label: Option<String>,
+    #[serde(default)]
+    pub size_bytes: Option<u64>,
+    pub has_https: bool,
+    pub has_torrent: bool,
+}
+
+/// Enriched canonical Steam Store metadata persisted in SQLite `catalog_art_cache`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreGameMetadata {
+    pub normalized_title: String,
+    #[serde(default)]
+    pub canonical_title: Option<String>,
+    #[serde(default)]
+    pub steam_app_id: Option<u32>,
+    #[serde(default)]
+    pub developer: Option<String>,
+    #[serde(default)]
+    pub release_year: Option<u16>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub genres: Vec<String>,
+    #[serde(default)]
+    pub proton_tier: Option<String>,
+    #[serde(default)]
+    pub metascore: Option<String>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub header_url: Option<String>,
+    #[serde(default)]
+    pub hero_url: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+}
+
+/// Live game metadata hit from Steam Store public catalog search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamCatalogMatch {
+    pub app_id: u32,
+    pub title: String,
+    pub tiny_image: String,
+    pub cover_url: String,
+    pub hero_url: String,
+    pub header_url: String,
+    pub logo_url: String,
+    #[serde(default)]
+    pub metascore: Option<String>,
+    #[serde(default)]
+    pub price_label: Option<String>,
 }
 
 #[derive(Debug, Error)]

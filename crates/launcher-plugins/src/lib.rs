@@ -112,6 +112,13 @@ impl PluginSandbox {
         Ok(Self { engine })
     }
 
+    /// Compiles and validates a WASM module inside the fuel-metered engine without executing it.
+    pub fn validate_wasm_module(&self, wasm_bytes: &[u8]) -> Result<(), LauncherError> {
+        Module::new(&self.engine, wasm_bytes)
+            .map(|_| ())
+            .map_err(|e| LauncherError::Validation(format!("wasm compile error: {e}")))
+    }
+
     /// Compiles and executes an exported `fn() -> i32` inside a fuel-metered WASM sandbox
     /// with zero filesystem, process, network, or environment access.
     pub fn run_sandboxed_i32(
@@ -138,6 +145,97 @@ impl PluginSandbox {
         func.call(&mut store, ())
             .map_err(|e| LauncherError::Validation(format!("sandbox trap: {e}")))
     }
+}
+
+/// Unpacks, validates, and installs an `.lpkg` plugin zip bundle into `plugins_dir/<id>/`.
+/// If a detached `signature.json` is provided inside the archive, it verifies the Ed25519
+/// signature over the compiled `entryWasm` bytes before installing.
+pub fn install_lpkg_bytes(
+    plugins_dir: &std::path::Path,
+    lpkg_bytes: &[u8],
+    sandbox: &PluginSandbox,
+) -> Result<PluginManifest, LauncherError> {
+    use std::io::Read;
+    let cursor = std::io::Cursor::new(lpkg_bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| LauncherError::Validation(format!("invalid .lpkg zip archive: {e}")))?;
+
+    let mut manifest_raw = String::new();
+    {
+        let mut mf = archive
+            .by_name("plugin.json")
+            .map_err(|_| LauncherError::Validation("missing plugin.json inside .lpkg".into()))?;
+        mf.read_to_string(&mut manifest_raw)
+            .map_err(|e| LauncherError::Io(e.to_string()))?;
+    }
+    let manifest: PluginManifest = serde_json::from_str(&manifest_raw)
+        .map_err(|e| LauncherError::Validation(format!("invalid plugin.json: {e}")))?;
+    validate_plugin_manifest(&manifest)?;
+
+    let mut wasm_bytes = Vec::new();
+    {
+        let mut wf = archive.by_name(&manifest.entry_wasm).map_err(|_| {
+            LauncherError::Validation(format!(
+                "missing entryWasm '{}' inside .lpkg",
+                manifest.entry_wasm
+            ))
+        })?;
+        wf.read_to_end(&mut wasm_bytes)
+            .map_err(|e| LauncherError::Io(e.to_string()))?;
+    }
+
+    // Optional cryptographic Ed25519 verification when signature.json is bundled.
+    if let Ok(mut sig_file) = archive.by_name("signature.json") {
+        let mut sig_raw = String::new();
+        sig_file
+            .read_to_string(&mut sig_raw)
+            .map_err(|e| LauncherError::Io(e.to_string()))?;
+        let sig: launcher_pkg_cli::BundleSignature = serde_json::from_str(&sig_raw)
+            .map_err(|e| LauncherError::Validation(format!("invalid signature.json: {e}")))?;
+        launcher_pkg_cli::verify_bundle_bytes(&wasm_bytes, &sig)?;
+    }
+
+    // Verify WASM compiles cleanly inside the fuel-metered Wasmtime engine before persisting.
+    sandbox.validate_wasm_module(&wasm_bytes)?;
+
+    let install_dir = plugins_dir.join(&manifest.id);
+    std::fs::create_dir_all(&install_dir).map_err(|e| LauncherError::Io(e.to_string()))?;
+    std::fs::write(install_dir.join("plugin.json"), &manifest_raw)
+        .map_err(|e| LauncherError::Io(e.to_string()))?;
+    let wasm_filename = std::path::Path::new(&manifest.entry_wasm)
+        .file_name()
+        .ok_or_else(|| LauncherError::Validation("invalid entryWasm filename".into()))?;
+    std::fs::write(install_dir.join(wasm_filename), &wasm_bytes)
+        .map_err(|e| LauncherError::Io(e.to_string()))?;
+
+    Ok(manifest)
+}
+
+/// Scans `plugins_dir` for installed `.lpkg` plugin directories (`<id>/plugin.json`)
+/// and merges them with built-in community manifests (disk plugins override by ID).
+pub fn load_plugins_from_dir(plugins_dir: &std::path::Path) -> Vec<PluginManifest> {
+    let mut by_id: std::collections::BTreeMap<String, PluginManifest> = default_plugin_manifests()
+        .into_iter()
+        .map(|m| (m.id.clone(), m))
+        .collect();
+
+    if let Ok(entries) = std::fs::read_dir(plugins_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let mf_path = p.join("plugin.json");
+                if let Ok(raw) = std::fs::read_to_string(&mf_path) {
+                    if let Ok(m) = serde_json::from_str::<PluginManifest>(&raw) {
+                        if validate_plugin_manifest(&m).is_ok() {
+                            by_id.insert(m.id.clone(), m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    by_id.into_values().collect()
 }
 
 /// Returns built-in demo plugin manifests surfaced in the Extensions UI.
@@ -209,5 +307,47 @@ mod tests {
         let dos_wat = br#"(module (func (export "spin") (result i32) (loop $l br $l) i32.const 0))"#;
         let trapped = sandbox.run_sandboxed_i32(dos_wat, "spin", 10_000);
         assert!(trapped.is_err(), "infinite loop must trap on fuel exhaustion");
+    }
+
+    #[test]
+    fn installs_signed_lpkg_bundle_and_loads_from_disk() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let sandbox = PluginSandbox::new().expect("wasmtime");
+        let wasm = br#"(module (func (export "answer") (result i32) i32.const 7))"#;
+        let manifest = PluginManifest {
+            id: "community.sample".into(),
+            name: "Sample Plugin".into(),
+            version: "0.2.0".into(),
+            author: "Atlas".into(),
+            description: "Signed test plugin".into(),
+            entry_wasm: "sample.wasm".into(),
+            capabilities: vec![PluginCapability::LibraryRead],
+            max_fuel: 500_000,
+        };
+        let sig = launcher_pkg_cli::sign_bundle_bytes("lpkg", wasm, &[9u8; 32]);
+
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = ZipWriter::new(&mut buf);
+            z.start_file("plugin.json", SimpleFileOptions::default()).unwrap();
+            z.write_all(serde_json::to_string(&manifest).unwrap().as_bytes()).unwrap();
+            z.start_file("sample.wasm", SimpleFileOptions::default()).unwrap();
+            z.write_all(wasm).unwrap();
+            z.start_file("signature.json", SimpleFileOptions::default()).unwrap();
+            z.write_all(serde_json::to_string(&sig).unwrap().as_bytes()).unwrap();
+            z.finish().unwrap();
+        }
+
+        let dir = std::env::temp_dir().join(format!("atlas-lpkg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let installed = install_lpkg_bytes(&dir, buf.get_ref(), &sandbox).expect("install lpkg");
+        assert_eq!(installed.id, "community.sample");
+
+        let loaded = load_plugins_from_dir(&dir);
+        assert!(loaded.iter().any(|p| p.id == "community.sample"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

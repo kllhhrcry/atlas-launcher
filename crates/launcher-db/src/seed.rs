@@ -1,4 +1,4 @@
-use launcher_domain::{Game, GamePalette, SourceFeed};
+use launcher_domain::{Game, GamePalette, SourceCatalogItem, SourceFeed, SourceTransferOption};
 
 fn steam_art(app_id: u32) -> (String, String, String, String) {
     let base = format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}");
@@ -165,21 +165,118 @@ pub fn default_demo_sources() -> Vec<SourceFeed> {
             name: "Personal NAS Feed".into(),
             manifest_url: "https://nas.local/atlas-manifest.json".into(),
             enabled: true,
-            item_count: 12,
+            item_count: 3,
+            last_error: None,
+            last_refreshed_at: None,
         },
         SourceFeed {
             id: "indie-oss".into(),
             name: "Indie Open-Source Catalog".into(),
             manifest_url: "https://catalog.example.org/open-games.json".into(),
             enabled: true,
-            item_count: 48,
+            item_count: 2,
+            last_error: None,
+            last_refreshed_at: None,
         },
-        SourceFeed {
-            id: "community-mirror".into(),
-            name: "Verified Archive Mirror".into(),
-            manifest_url: "https://mirrors.example.org/atlas-v1.json".into(),
-            enabled: true,
-            item_count: 24,
+    ]
+}
+
+pub fn default_demo_catalog_items() -> Vec<SourceCatalogItem> {
+    vec![
+        SourceCatalogItem {
+            id: "nas-feed:0".into(),
+            source_id: "nas-feed".into(),
+            source_name: "Personal NAS Feed".into(),
+            dedup_key: "steam:367520".into(),
+            title: "Hollow Knight v1.5.78 (Linux + Windows Archive)".into(),
+            normalized_title: "hollow knight".into(),
+            steam_app_id: Some(367520),
+            version: Some("1.5.78".into()),
+            upload_date: Some("2026-02-14".into()),
+            size_label: Some("9.1 GB".into()),
+            size_bytes: Some(9_770_000_000),
+            transfers: vec![SourceTransferOption {
+                protocol: "https".into(),
+                uri: "https://nas.local/games/hollow-knight-1.5.78.zip".into(),
+                sha256: None,
+                size_bytes: Some(9_770_000_000),
+            }],
+        },
+        SourceCatalogItem {
+            id: "nas-feed:1".into(),
+            source_id: "nas-feed".into(),
+            source_name: "Personal NAS Feed".into(),
+            dedup_key: "steam:504230".into(),
+            title: "Celeste v1.4.0.0 Portable".into(),
+            normalized_title: "celeste".into(),
+            steam_app_id: Some(504230),
+            version: Some("1.4.0.0".into()),
+            upload_date: Some("2026-01-20".into()),
+            size_label: Some("1.4 GB".into()),
+            size_bytes: Some(1_500_000_000),
+            transfers: vec![SourceTransferOption {
+                protocol: "https".into(),
+                uri: "https://nas.local/games/celeste-1.4.zip".into(),
+                sha256: None,
+                size_bytes: Some(1_500_000_000),
+            }],
+        },
+        SourceCatalogItem {
+            id: "nas-feed:2".into(),
+            source_id: "nas-feed".into(),
+            source_name: "Personal NAS Feed".into(),
+            dedup_key: "steam:2379780".into(),
+            title: "Balatro v1.0.1o".into(),
+            normalized_title: "balatro".into(),
+            steam_app_id: Some(2379780),
+            version: Some("1.0.1o".into()),
+            upload_date: Some("2026-02-01".into()),
+            size_label: Some("215 MB".into()),
+            size_bytes: Some(215_000_000),
+            transfers: vec![SourceTransferOption {
+                protocol: "https".into(),
+                uri: "https://nas.local/games/balatro-1.0.1o.zip".into(),
+                sha256: None,
+                size_bytes: Some(215_000_000),
+            }],
+        },
+        SourceCatalogItem {
+            id: "indie-oss:0".into(),
+            source_id: "indie-oss".into(),
+            source_name: "Indie Open-Source Catalog".into(),
+            dedup_key: "title:veloren".into(),
+            title: "Veloren v0.16 Open-Source Voxel RPG".into(),
+            normalized_title: "veloren open source voxel rpg".into(),
+            steam_app_id: None,
+            version: Some("0.16".into()),
+            upload_date: Some("2026-03-01".into()),
+            size_label: Some("1.5 GB".into()),
+            size_bytes: Some(1_610_612_736),
+            transfers: vec![SourceTransferOption {
+                protocol: "https".into(),
+                uri: "https://catalog.example.org/veloren-0.16.zip".into(),
+                sha256: None,
+                size_bytes: Some(1_610_612_736),
+            }],
+        },
+        SourceCatalogItem {
+            id: "indie-oss:1".into(),
+            source_id: "indie-oss".into(),
+            source_name: "Indie Open-Source Catalog".into(),
+            dedup_key: "title:0ad".into(),
+            title: "0 A.D. Alpha 27 Empires Ascendant".into(),
+            normalized_title: "0 a d alpha 27 empires ascendant".into(),
+            steam_app_id: None,
+            version: Some("0.27".into()),
+            upload_date: Some("2026-02-18".into()),
+            size_label: Some("3.2 GB".into()),
+            size_bytes: Some(3_435_973_836),
+            transfers: vec![SourceTransferOption {
+                protocol: "https".into(),
+                uri: "https://catalog.example.org/0ad-a27.tar.gz".into(),
+                sha256: None,
+                size_bytes: Some(3_435_973_836),
+            }],
         },
     ]
 }

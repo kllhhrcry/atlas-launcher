@@ -4,10 +4,11 @@ pub mod providers;
 use launcher_domain::Game;
 use providers::MetadataPatch;
 
-pub use artwork::{extract_palette_from_image_bytes, ArtworkCache};
+pub use artwork::{extract_palette_from_image_bytes, ArtworkCache, ThumbnailCache, COVER_THUMB_WIDTH};
 pub use providers::{
-    fetch_protondb_tier, fetch_steam_appdetails, parse_protondb_summary_json,
-    parse_steam_appdetails_json, MetadataPatch as Patch, OptionalApiKeys,
+    fetch_protondb_tier, fetch_steam_appdetails, fetch_steamgriddb_cover,
+    parse_protondb_summary_json, parse_steam_appdetails_json, parse_steam_storesearch_json,
+    pick_best_steam_match, search_steam_store_catalog, MetadataPatch as Patch, OptionalApiKeys,
 };
 
 /// Merges metadata patches onto a `Game` in strict waterfall order:
@@ -170,5 +171,53 @@ mod tests {
         let (tw, _) = image::image_dimensions(&thumb_path).expect("thumb dims");
         assert_eq!(tw, artwork::COVER_THUMB_WIDTH);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_steam_storesearch_results() {
+        let raw = r#"{
+            "total": 2,
+            "items": [
+                {
+                    "id": 367520,
+                    "name": "Hollow Knight",
+                    "tiny_image": "https://cdn.example/tiny.jpg",
+                    "metascore": "87",
+                    "price": { "final": 1499 }
+                },
+                {
+                    "id": 440,
+                    "name": "Team Fortress 2",
+                    "tiny_image": "https://cdn.example/tf2.jpg",
+                    "metascore": "",
+                    "price": { "final": 0 }
+                }
+            ]
+        }"#;
+        let hits = parse_steam_storesearch_json(raw).expect("storesearch parsed");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].app_id, 367520);
+        assert_eq!(hits[0].metascore.as_deref(), Some("87"));
+        assert_eq!(hits[0].price_label.as_deref(), Some("$14.99"));
+        assert_eq!(hits[1].price_label.as_deref(), Some("Free"));
+        assert!(hits[0].cover_url.contains("367520/library_600x900.jpg"));
+
+        // Ensure best-match prefers exact base game over soundtracks/demos
+        let candidates = vec![
+            launcher_domain::SteamCatalogMatch {
+                app_id: 999,
+                title: "Hollow Knight - Official Soundtrack".into(),
+                tiny_image: String::new(),
+                cover_url: String::new(),
+                hero_url: String::new(),
+                header_url: String::new(),
+                logo_url: String::new(),
+                metascore: None,
+                price_label: None,
+            },
+            hits[0].clone(),
+        ];
+        let best = pick_best_steam_match("Hollow Knight", &candidates).expect("best");
+        assert_eq!(best.app_id, 367520);
     }
 }

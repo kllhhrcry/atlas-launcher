@@ -108,6 +108,7 @@ pub struct GameBooster {
 struct BoosterInner {
     enabled: bool,
     active_game_id: Option<String>,
+    active_pid: Option<u32>,
     protected_pids: HashSet<u32>,
     contained_count: usize,
     topology: CpuTopology,
@@ -125,6 +126,7 @@ impl GameBooster {
             inner: Mutex::new(BoosterInner {
                 enabled: true,
                 active_game_id: None,
+                active_pid: None,
                 protected_pids: HashSet::new(),
                 contained_count: 0,
                 topology: detect_cpu_topology(),
@@ -149,6 +151,7 @@ impl GameBooster {
             return Self::snapshot_locked(&g);
         }
         g.active_game_id = Some(game_id.to_string());
+        g.active_pid = game_pid;
         if let Some(pid) = game_pid {
             // Attempt non-privileged friendly priority adjustment on Linux if allowed; ignore EPERM safely.
             #[cfg(target_os = "linux")]
@@ -156,6 +159,11 @@ impl GameBooster {
                 let _ = std::process::Command::new("ionice")
                     .args(["-c", "2", "-n", "0", "-p", &pid.to_string()])
                     .output();
+            }
+            // On Windows, elevate only the target game PID to HIGH_PRIORITY_CLASS (skipping protected PIDs).
+            #[cfg(target_os = "windows")]
+            if !g.protected_pids.contains(&pid) {
+                set_windows_priority_class(pid, true);
             }
             let _ = pid;
         }
@@ -166,7 +174,12 @@ impl GameBooster {
     /// Restores normal scheduling state cleanly when the game exits.
     pub fn disengage(&self) -> BoostState {
         let mut g = self.inner.lock().expect("boost mutex");
+        #[cfg(target_os = "windows")]
+        if let Some(pid) = g.active_pid {
+            set_windows_priority_class(pid, false);
+        }
         g.active_game_id = None;
+        g.active_pid = None;
         g.contained_count = 0;
         g.protected_pids.clear();
         Self::snapshot_locked(&g)
@@ -203,6 +216,27 @@ impl GameBooster {
             topology: g.topology.clone(),
             contained_background_count: g.contained_count,
             note,
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn set_windows_priority_class(pid: u32, high: bool) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, SetPriorityClass, HIGH_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS,
+        PROCESS_SET_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if !handle.is_null() {
+            let class = if high {
+                HIGH_PRIORITY_CLASS
+            } else {
+                NORMAL_PRIORITY_CLASS
+            };
+            let _ = SetPriorityClass(handle, class);
+            let _ = CloseHandle(handle);
         }
     }
 }

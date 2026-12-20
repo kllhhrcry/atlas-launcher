@@ -5,8 +5,12 @@ edition.workspace = true
 
 [dependencies]
 launcher-domain = { path = "../launcher-domain" }
+flate2 = "1.0"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sevenz-rust = "0.6"
 sha2.workspace = true
+tar = "0.4"
 zip.workspace = true
+zstd = "0.13"

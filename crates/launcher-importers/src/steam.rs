@@ -139,6 +139,22 @@ pub fn scan_default_steam() -> Vec<ImportedGame> {
     if let Some(pf86) = std::env::var_os("ProgramFiles(x86)") {
         roots.push(PathBuf::from(pf86).join("Steam"));
     }
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        use winreg::RegKey;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for subkey in ["SOFTWARE\\WOW6432Node\\Valve\\Steam", "SOFTWARE\\Valve\\Steam"] {
+            if let Ok(key) = hklm.open_subkey(subkey) {
+                if let Ok(path) = key.get_value::<String, _>("InstallPath") {
+                    roots.push(PathBuf::from(path));
+                }
+            }
+        }
+        for drive in ["C:\\Steam", "D:\\SteamLibrary", "E:\\SteamLibrary"] {
+            roots.push(PathBuf::from(drive));
+        }
+    }
 
     let mut seen_apps = std::collections::HashSet::new();
     let mut results = Vec::new();
