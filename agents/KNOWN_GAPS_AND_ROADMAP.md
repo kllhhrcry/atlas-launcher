@@ -12,31 +12,39 @@ Start from the top of this list. **P0 items are real functional blockers discove
 2. In `src/pages/SourcesPage.tsx`, the catalog grid currently displays `games` (the 12 local seeded library games) instead of unified entries from imported JSON feeds!
 3. Also, in `SourcesPage.tsx`, the **Manage Feeds** button is easy to miss or hidden depending on which view/theme (`steam-classic` Store vs `glass-dusk` Sources) is active, and there is no way to delete, disable, refresh, or inspect errors on an individual feed.
 
-**Exact fix to implement:**
-1. **SQLite schema (`crates/launcher-db/src/lib.rs`):** Add a `source_catalog_items` table:
+**Exact fix to implement (how flat community JSON feeds actually work end-to-end):**
+Flat JSON feeds (`{ name, downloads: [{ title, uris[], uploadDate, fileSize }] }`) contain **only release titles, transfer URIs, sizes, and dates** — no cover art, descriptions, or Steam AppIDs. Therefore Atlas needs **two connected layers**:
+- **Layer A — Local Feed Index (SQLite + FTS5):** Every imported feed's `downloads[]` rows are persisted in SQLite (`source_catalog_items`) and indexed with SQLite FTS5 by normalized title tokens so matching across 50,000+ feed entries takes <5ms.
+- **Layer B — Game Catalogue & "Download Options" Matcher:** Users browse/search games via real metadata (Steam Store search / `appdetails` + local library), and clicking **"Download Options"** on any game page queries the FTS5 feed index across all enabled feeds to show every matching release (feed name, raw release title, `fileSize`, `uploadDate`, and `HTTPS` / `Magnet` transfer buttons). Users can also browse/search raw feed entries directly inside Sources.
+
+1. **SQLite schema (`crates/launcher-db/src/lib.rs`):** Add `source_catalog_items` + an FTS5 virtual table:
    ```sql
    CREATE TABLE IF NOT EXISTS source_catalog_items (
        id TEXT PRIMARY KEY,
        source_id TEXT NOT NULL,
        dedup_key TEXT NOT NULL,
        title TEXT NOT NULL,
+       normalized_title TEXT NOT NULL,
        steam_app_id INTEGER,
        version TEXT,
+       upload_date TEXT,
+       size_label TEXT,
        size_bytes INTEGER,
        transfers_json TEXT NOT NULL,
        updated_at INTEGER NOT NULL
    );
+   CREATE VIRTUAL TABLE IF NOT EXISTS source_catalog_fts
+       USING fts5(title, normalized_title, content='source_catalog_items', content_rowid='rowid');
    ```
-   Add `replace_source_items(source_id, items)`, `delete_source(source_id)`, `toggle_source_enabled(source_id, enabled)`, and `list_catalog_items(query, source_id_filter, limit, offset)` (paginated/indexed for feeds with 5,000+ entries!).
+   Add `replace_source_items(source_id, items)` (in one transaction), `delete_source(source_id)`, `toggle_source_enabled(source_id, enabled)`, `match_game_downloads(game_title, steam_app_id)` (ranks exact/token matches across enabled feeds), and `search_catalog_items(query, source_id_filter, limit, offset)`.
 2. **Backend (`src-tauri/src/commands.rs`):**
-   - Make `import_source_manifest_json` and `fetch_source_manifest_url` persist all parsed `SourceGameEntry` records into `source_catalog_items` inside a single SQLite transaction (so importing a 10,000-game JSON feed takes <100ms!).
-   - Add `refresh_source_feed(source_id)`, `delete_source_feed(source_id)`, `toggle_source_feed(source_id, enabled)`, and `search_source_catalog(query, source_id, limit, offset)` Tauri commands.
+   - Make `import_source_manifest_json` and `fetch_source_manifest_url` persist all parsed `SourceGameEntry` records into `source_catalog_items` + `source_catalog_fts` in one SQLite transaction.
+   - Add `refresh_source_feed(source_id)`, `delete_source_feed(source_id)`, `toggle_source_feed(source_id, enabled)`, `match_game_download_options(title, steam_app_id)`, `search_source_catalog(query, source_id, limit, offset)`, and a live `search_steam_store_catalog(query)` metadata command (`https://store.steampowered.com/api/storesearch/?term=...&l=english&cc=US`) so users can search ANY game with real Steam art and immediately see matching download options from their added JSON feeds!
    - Support importing a local `.json` feed file via native file dialog (`tauri-plugin-dialog`) in addition to pasting a URL or raw JSON.
 3. **Frontend (`src/pages/SourcesPage.tsx` + `src/stores/useLauncherStore.ts`):**
    - Show a prominent, always-accessible **"+ Add Source Feed"** bar/button at the top of `SourcesPage` in **ALL 3 themes** (`glass-dusk`, `steam-classic`, `hearth-dark`).
    - Show the list of added feeds with item count, enable/disable toggle, **Refresh**, and **Remove** buttons.
-   - Make the Sources catalog search & browse real `source_catalog_items` (merged across all enabled feeds by `dedup_key`), showing every available mirror/URI (`HTTPS` or `Torrent/Magnet` + file size + feed name).
-   - Clicking **Download** on a catalog entry must pass the entry's real `uri` into `start_http_download` (for `http(s)://`) or the torrent/aria2 worker (for `magnet:?`), AND automatically add/link the game in the user's Library!
+   - On any game detail view (Catalogue or Library), show a **"Download Options (N sources)"** button/modal listing every matched feed entry (`sourceName`, `title`, `fileSize`, `uploadDate`, `HTTPS` / `Magnet` buttons) that starts a real download in `DownloadManager` and adds the game to the user's Library.
    - Surface real fetch/parse error messages clearly in the UI (never silently swallow errors).
 
 ---
