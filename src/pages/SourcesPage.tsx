@@ -68,7 +68,7 @@ export const SourcesPage: React.FC = () => {
 
   // Live Steam Store Featured + Search state
   const [featuredSections, setFeaturedSections] = useState<SteamFeaturedSection[]>([]);
-  const [activeSectionKey, setActiveSectionKey] = useState<string>("top_sellers");
+  const [activeSectionKey, setActiveSectionKey] = useState<string>("all");
   const [featuredLoading, setFeaturedLoading] = useState(false);
   const [steamResults, setSteamResults] = useState<SteamCatalogMatch[]>([]);
   const [steamLoading, setSteamLoading] = useState(false);
@@ -91,9 +91,6 @@ export const SourcesPage: React.FC = () => {
       .then((sections) => {
         if (!active) return;
         setFeaturedSections(sections);
-        if (sections.length > 0 && !sections.some((s) => s.key === activeSectionKey)) {
-          setActiveSectionKey(sections[0].key);
-        }
       })
       .catch((err) => {
         if (active) setSteamError(String(err));
@@ -264,9 +261,28 @@ export const SourcesPage: React.FC = () => {
   };
 
   const enabledSources = sources.filter((s) => s.enabled);
+  const allFeaturedItems = (() => {
+    const seen = new Set<number>();
+    const combined: SteamCatalogMatch[] = [];
+    for (const sec of featuredSections) {
+      for (const item of sec.items) {
+        if (!seen.has(item.appId)) {
+          seen.add(item.appId);
+          combined.push(item);
+        }
+      }
+    }
+    return combined;
+  })();
   const currentSteamSection =
-    featuredSections.find((s) => s.key === activeSectionKey) ?? featuredSections[0] ?? null;
-  const visibleSteamItems = query.trim() ? steamResults : currentSteamSection?.items ?? [];
+    activeSectionKey === "all"
+      ? null
+      : featuredSections.find((s) => s.key === activeSectionKey) ?? null;
+  const visibleSteamItems = query.trim()
+    ? steamResults
+    : activeSectionKey === "all"
+      ? allFeaturedItems
+      : currentSteamSection?.items ?? [];
   const featuredSteamHero =
     !query.trim() && mode === "steam" && !selectedCard ? visibleSteamItems[0] ?? null : null;
   const featuredSourceHero =
@@ -570,6 +586,12 @@ export const SourcesPage: React.FC = () => {
             {/* Category filter chips when not searching */}
             {!query.trim() && featuredSections.length > 0 && (
               <div className="filter-strip">
+                <button
+                  className={`chip ${activeSectionKey === "all" ? "active" : ""}`}
+                  onClick={() => setActiveSectionKey("all")}
+                >
+                  All Featured ({allFeaturedItems.length})
+                </button>
                 {featuredSections.map((sec) => (
                   <button
                     key={sec.key}

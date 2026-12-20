@@ -214,6 +214,28 @@ pub fn add_playtime_seconds(
         .map_err(|e| e.to_string())
 }
 
+fn extract_palette_from_url(url: &str) -> GamePalette {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+        return GamePalette::default();
+    }
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .user_agent("AtlasLauncher/0.2")
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return GamePalette::default(),
+    };
+    let Ok(resp) = client.get(trimmed).send() else {
+        return GamePalette::default();
+    };
+    let Ok(bytes) = resp.bytes() else {
+        return GamePalette::default();
+    };
+    launcher_metadata::extract_palette_from_image_bytes(&bytes).unwrap_or_default()
+}
+
 #[tauri::command]
 pub fn refresh_game_metadata(state: State<'_, AppState>, game_id: String) -> Result<Game, String> {
     let games = state.db.list_games().map_err(|e| e.to_string())?;
@@ -273,6 +295,14 @@ pub fn refresh_game_metadata(state: State<'_, AppState>, game_id: String) -> Res
     let mut merged = launcher_metadata::merge_metadata_waterfall(&game, &patches, None);
     if let Some(cover) = custom_cover {
         merged.cover_url = cover;
+    }
+    let palette_src = if !merged.header_url.is_empty() {
+        merged.header_url.as_str()
+    } else {
+        merged.cover_url.as_str()
+    };
+    if !palette_src.is_empty() {
+        merged.palette = extract_palette_from_url(palette_src);
     }
     state
         .db
@@ -433,11 +463,16 @@ pub fn add_local_game(
         hltb_main: "-".into(),
         hltb_extras: "-".into(),
         hltb_complete: "-".into(),
-        cover_url: enriched.cover_url.unwrap_or_default(),
-        hero_url: enriched.hero_url.unwrap_or_default(),
-        logo_url: enriched.logo_url.unwrap_or_default(),
-        header_url: enriched.header_url.unwrap_or_default(),
-        palette: GamePalette::default(),
+        cover_url: enriched.cover_url.clone().unwrap_or_default(),
+        hero_url: enriched.hero_url.clone().unwrap_or_default(),
+        logo_url: enriched.logo_url.clone().unwrap_or_default(),
+        header_url: enriched.header_url.clone().unwrap_or_default(),
+        palette: enriched
+            .header_url
+            .as_deref()
+            .or(enriched.cover_url.as_deref())
+            .map(extract_palette_from_url)
+            .unwrap_or_default(),
         screenshots: enriched.screenshots,
         review_percentage: enriched.review_percentage,
         metacritic_score: enriched.metascore.and_then(|s| s.parse::<u8>().ok()),
@@ -915,11 +950,16 @@ pub fn add_catalog_game_to_library(
         hltb_main: "-".into(),
         hltb_extras: "-".into(),
         hltb_complete: "-".into(),
-        cover_url: enriched.cover_url.unwrap_or_default(),
-        hero_url: enriched.hero_url.unwrap_or_default(),
-        logo_url: enriched.logo_url.unwrap_or_default(),
-        header_url: enriched.header_url.unwrap_or_default(),
-        palette: GamePalette::default(),
+        cover_url: enriched.cover_url.clone().unwrap_or_default(),
+        hero_url: enriched.hero_url.clone().unwrap_or_default(),
+        logo_url: enriched.logo_url.clone().unwrap_or_default(),
+        header_url: enriched.header_url.clone().unwrap_or_default(),
+        palette: enriched
+            .header_url
+            .as_deref()
+            .or(enriched.cover_url.as_deref())
+            .map(extract_palette_from_url)
+            .unwrap_or_default(),
         screenshots: enriched.screenshots,
         review_percentage: enriched.review_percentage,
         metacritic_score: enriched.metascore.and_then(|s| s.parse::<u8>().ok()),
