@@ -14,6 +14,7 @@ import type {
   SourceFeed,
   SourceTransferOption,
   SteamCatalogMatch,
+  SteamFeaturedSection,
   StoreGameCard,
   ThemeManifest,
 } from "../types";
@@ -24,6 +25,97 @@ import {
   FALLBACK_SOURCES,
   FALLBACK_THEMES,
 } from "./demoData";
+
+interface RealSteamBundle {
+  games?: Game[];
+  featured?: SteamFeaturedSection[];
+  detailsByAppId?: Record<string, ResolvedStoreArt>;
+}
+
+function getRealSteamBundle(): RealSteamBundle {
+  if (typeof window === "undefined") return {};
+  return (window as unknown as { __ATLAS_REAL_STEAM__?: RealSteamBundle }).__ATLAS_REAL_STEAM__ ?? {};
+}
+
+async function fetchSteamcmdPicsBrowser(appId: number, fallbackTitle?: string): Promise<ResolvedStoreArt> {
+  const cached = getRealSteamBundle().detailsByAppId?.[String(appId)];
+  if (cached) return cached;
+  const base = `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}`;
+  try {
+    const resp = await fetch(`https://api.steamcmd.net/v1/info/${appId}`);
+    if (resp.ok) {
+      const json = await resp.json();
+      const info = json?.data?.[String(appId)];
+      const common = info?.common ?? {};
+      const config = info?.config ?? {};
+      const depots = info?.depots ?? {};
+      const assets = common?.library_assets_full ?? {};
+      const pickEng = (obj: unknown): string | null => {
+        if (typeof obj === "string" && obj.trim()) return obj.trim();
+        if (obj && typeof obj === "object") {
+          const rec = obj as Record<string, unknown>;
+          const v = rec.english ?? Object.values(rec)[0];
+          return typeof v === "string" && v.trim() ? v.trim() : null;
+        }
+        return null;
+      };
+      const toCdn = (p: string | null) => (p ? (p.startsWith("http") ? p : `${base}/${p.replace(/^\/+/, "")}`) : null);
+      const assocs = Object.values((common?.associations ?? {}) as Record<string, { name?: string; type?: string }>);
+      const dev = assocs.find((a) => a.type === "developer")?.name ?? info?.extended?.developer ?? null;
+      const pub = assocs.find((a) => a.type === "publisher")?.name ?? null;
+      const osRaw = String(common?.oslist ?? "").toLowerCase();
+      const platforms: string[] = [];
+      if (osRaw.includes("windows")) platforms.push("Windows");
+      if (osRaw.includes("linux")) platforms.push("Linux");
+      if (osRaw.includes("mac")) platforms.push("macOS");
+      const deckCode = String(common?.steam_deck_compatibility?.category ?? "");
+      const deckLabel =
+        deckCode === "3" ? "Steam Deck Verified" : deckCode === "2" ? "Steam Deck Playable" : deckCode === "1" ? "Steam Deck Unsupported" : null;
+      const launches = Object.values((config?.launch ?? {}) as Record<string, { executable?: string; arguments?: string; description?: string; config?: { oslist?: string } }>)
+        .filter((l) => l?.executable)
+        .map((l) => ({
+          executable: String(l.executable),
+          arguments: l.arguments ?? null,
+          oslist: l.config?.oslist ?? null,
+          description: l.description ?? null,
+        }));
+      const revPct = Number(common?.review_percentage);
+      const mc = common?.metacritic_score ? String(common.metacritic_score) : null;
+      const relTs = Number(common?.steam_release_date);
+      const relYear = Number.isFinite(relTs) && relTs > 0 ? new Date(relTs * 1000).getUTCFullYear() : null;
+      return {
+        normalizedTitle: normalizePreviewTitle(common?.name ?? fallbackTitle ?? String(appId)),
+        canonicalTitle: common?.name ?? fallbackTitle ?? null,
+        steamAppId: appId,
+        developer: dev,
+        publisher: pub,
+        releaseYear: relYear,
+        reviewPercentage: Number.isFinite(revPct) && revPct > 0 ? revPct : null,
+        metascore: mc,
+        buildId: depots?.branches?.public?.buildid ? String(depots.branches.public.buildid) : null,
+        installDir: config?.installdir ? String(config.installdir) : null,
+        platforms,
+        steamDeckCategory: deckLabel,
+        launchExecutables: launches,
+        coverUrl: toCdn(pickEng(assets?.library_capsule?.image2x ?? assets?.library_capsule?.image)) ?? `${base}/library_600x900.jpg`,
+        headerUrl: toCdn(pickEng(common?.header_image)) ?? `${base}/header.jpg`,
+        heroUrl: toCdn(pickEng(assets?.library_hero?.image2x ?? assets?.library_hero?.image)) ?? `${base}/library_hero.jpg`,
+        logoUrl: toCdn(pickEng(assets?.library_logo?.image2x ?? assets?.library_logo?.image)) ?? `${base}/logo.png`,
+      };
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return {
+    normalizedTitle: normalizePreviewTitle(fallbackTitle ?? String(appId)),
+    canonicalTitle: fallbackTitle ?? null,
+    steamAppId: appId,
+    coverUrl: `${base}/library_600x900.jpg`,
+    headerUrl: `${base}/header.jpg`,
+    heroUrl: `${base}/library_hero.jpg`,
+    logoUrl: `${base}/logo.png`,
+  };
+}
 
 export interface RustTransferSnapshot {
   id: string;
@@ -300,7 +392,7 @@ export const ipc = {
   },
 
   async listGames(): Promise<Game[]> {
-    if (!isTauriRuntime()) return FALLBACK_GAMES;
+    if (!isTauriRuntime()) return getRealSteamBundle().games ?? FALLBACK_GAMES;
     return invoke<Game[]>("list_games");
   },
 
@@ -624,32 +716,45 @@ export const ipc = {
     steamAppId?: number | null
   ): Promise<ResolvedStoreArt> {
     if (!isTauriRuntime()) {
-      const hit = FALLBACK_GAMES.find(
+      const bundle = getRealSteamBundle();
+      if (steamAppId) {
+        return fetchSteamcmdPicsBrowser(steamAppId, displayTitle);
+      }
+      const hit = (bundle.games ?? []).find(
         (g) =>
-          (steamAppId && g.steamAppId === steamAppId) ||
           g.title.toLowerCase().includes(normalizedTitle) ||
           normalizedTitle.includes(g.title.toLowerCase())
       );
+      if (hit?.steamAppId) {
+        return fetchSteamcmdPicsBrowser(hit.steamAppId, hit.title);
+      }
       return {
         normalizedTitle,
-        canonicalTitle: hit?.title ?? cleanPreviewDisplayTitle(displayTitle),
-        steamAppId: hit?.steamAppId ?? steamAppId ?? null,
-        developer: hit?.developer ?? null,
-        releaseYear: hit?.releaseYear ?? null,
-        summary: hit?.summary ?? null,
-        genres: hit?.genres ?? [],
-        protonTier: hit?.protonTier ?? null,
-        metascore: null,
-        coverUrl: hit?.coverUrl ?? null,
-        headerUrl: hit?.headerUrl ?? null,
-        heroUrl: hit?.heroUrl ?? null,
-        logoUrl: hit?.logoUrl ?? null,
+        canonicalTitle: cleanPreviewDisplayTitle(displayTitle),
+        steamAppId: null,
       };
     }
     return invoke<ResolvedStoreArt>("resolve_store_game_artwork", {
       normalizedTitle,
       displayTitle,
       steamAppId: steamAppId ?? null,
+    });
+  },
+
+  async fetchSteamFeaturedCatalog(): Promise<SteamFeaturedSection[]> {
+    if (!isTauriRuntime()) {
+      return getRealSteamBundle().featured ?? [];
+    }
+    return invoke<SteamFeaturedSection[]>("fetch_steam_featured_catalog");
+  },
+
+  async fetchSteamGameDetails(appId: number, fallbackTitle?: string): Promise<ResolvedStoreArt> {
+    if (!isTauriRuntime()) {
+      return fetchSteamcmdPicsBrowser(appId, fallbackTitle);
+    }
+    return invoke<ResolvedStoreArt>("fetch_steam_game_details", {
+      appId,
+      fallbackTitle: fallbackTitle ?? null,
     });
   },
 
@@ -722,17 +827,34 @@ export const ipc = {
     if (!isTauriRuntime()) {
       const q = query.trim().toLowerCase();
       if (!q) return [];
-      return FALLBACK_GAMES.filter((g) => g.title.toLowerCase().includes(q) && g.steamAppId).map((g) => ({
-        appId: g.steamAppId!,
-        title: g.title,
-        tinyImage: g.headerUrl,
-        coverUrl: g.coverUrl,
-        heroUrl: g.heroUrl,
-        headerUrl: g.headerUrl,
-        logoUrl: g.logoUrl,
-        metascore: "90",
-        priceLabel: "$19.99",
-      }));
+      const bundle = getRealSteamBundle();
+      const seen = new Set<number>();
+      const out: SteamCatalogMatch[] = [];
+      for (const sec of bundle.featured ?? []) {
+        for (const item of sec.items) {
+          if (item.title.toLowerCase().includes(q) && !seen.has(item.appId)) {
+            seen.add(item.appId);
+            out.push(item);
+          }
+        }
+      }
+      for (const g of bundle.games ?? []) {
+        if (g.steamAppId && g.title.toLowerCase().includes(q) && !seen.has(g.steamAppId)) {
+          seen.add(g.steamAppId);
+          out.push({
+            appId: g.steamAppId,
+            title: g.title,
+            tinyImage: g.headerUrl,
+            coverUrl: g.coverUrl,
+            heroUrl: g.heroUrl,
+            headerUrl: g.headerUrl,
+            logoUrl: g.logoUrl,
+            metascore: g.metacriticScore ? String(g.metacriticScore) : null,
+            priceLabel: null,
+          });
+        }
+      }
+      return out;
     }
     return invoke<SteamCatalogMatch[]>("search_steam_store_catalog", { query });
   },
@@ -746,36 +868,44 @@ export const ipc = {
   }): Promise<Game> {
     if (!isTauriRuntime()) {
       const slug = args.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "game";
+      const det = args.steamAppId ? await fetchSteamcmdPicsBrowser(args.steamAppId, args.title) : null;
       const base = args.steamAppId
         ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${args.steamAppId}`
         : "";
       return {
         id: args.steamAppId ? `steam-${args.steamAppId}` : `cat-${slug}`,
         dedupKey: args.steamAppId ? `steam:${args.steamAppId}` : `title:${slug}`,
-        title: args.title,
+        title: det?.canonicalTitle ?? args.title,
         steamAppId: args.steamAppId ?? undefined,
-        developer: "Source Catalog",
-        summary: args.summary ?? "Added from Source Catalog",
-        genres: ["Catalog"],
-        origin: "Source",
+        developer: det?.developer ?? "Steam",
+        releaseYear: det?.releaseYear ?? undefined,
+        summary: det?.summary ?? args.summary ?? "",
+        genres: det?.genres?.length ? det.genres : ["Game"],
+        origin: "Steam",
         installed: false,
         favorite: false,
         hidden: false,
         playtimeSeconds: 0,
         lastPlayedLabel: "Never",
-        sizeBytes: args.sizeBytes ?? 0,
-        sizeLabel: args.sizeLabel ?? "Unknown",
+        sizeBytes: args.sizeBytes ?? det?.depotSizeBytes ?? 0,
+        sizeLabel: args.sizeLabel ?? (det?.depotSizeBytes ? `${(det.depotSizeBytes / 1_073_741_824).toFixed(1)} GB` : "Unknown"),
         achievementsUnlocked: 0,
-        achievementsTotal: 0,
-        protonTier: "Unchecked",
+        achievementsTotal: det?.achievementsTotal ?? 0,
+        protonTier: det?.protonTier ?? "Unrated",
         hltbMain: "-",
         hltbExtras: "-",
         hltbComplete: "-",
-        coverUrl: base ? `${base}/library_600x900.jpg` : "",
-        heroUrl: base ? `${base}/library_hero.jpg` : "",
-        logoUrl: base ? `${base}/logo.png` : "",
-        headerUrl: base ? `${base}/header.jpg` : "",
+        coverUrl: det?.coverUrl ?? (base ? `${base}/library_600x900.jpg` : ""),
+        heroUrl: det?.heroUrl ?? (base ? `${base}/library_hero.jpg` : ""),
+        logoUrl: det?.logoUrl ?? (base ? `${base}/logo.png` : ""),
+        headerUrl: det?.headerUrl ?? (base ? `${base}/header.jpg` : ""),
         palette: { accent: "#5e90e4", accentSecondary: "#8c82e8", accentInk: "#0c0e14", ambientRgb: "94, 144, 228" },
+        screenshots: det?.screenshots ?? [],
+        reviewPercentage: det?.reviewPercentage ?? null,
+        metacriticScore: det?.metascore ? Number(det.metascore) : null,
+        buildId: det?.buildId ?? null,
+        platforms: det?.platforms ?? [],
+        steamDeckCategory: det?.steamDeckCategory ?? null,
       };
     }
     return invoke<Game>("add_catalog_game_to_library", {

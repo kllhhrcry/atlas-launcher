@@ -9,13 +9,32 @@ export interface GamePalette {
   ambientRgb: string;
 }
 
+export interface SteamScreenshot {
+  id: number;
+  thumbnailUrl: string;
+  fullUrl: string;
+}
+
+export interface SteamLaunchEntry {
+  executable: string;
+  arguments?: string | null;
+  oslist?: string | null;
+  description?: string | null;
+}
+
+export interface SteamFeaturedSection {
+  key: string;
+  title: string;
+  items: SteamCatalogMatch[];
+}
+
 export interface Game {
   id: string;
   dedupKey: string;
   title: string;
-  steamAppId?: number;
+  steamAppId?: number | null;
   developer: string;
-  releaseYear?: number;
+  releaseYear?: number | null;
   summary: string;
   genres: string[];
   origin: string;
@@ -37,6 +56,12 @@ export interface Game {
   logoUrl: string;
   headerUrl: string;
   palette: GamePalette;
+  screenshots?: SteamScreenshot[];
+  reviewPercentage?: number | null;
+  metacriticScore?: number | null;
+  buildId?: string | null;
+  platforms?: string[];
+  steamDeckCategory?: string | null;
 }
 
 export interface AppSettings {
@@ -126,6 +151,18 @@ export interface StoreGameCard {
   genres?: string[];
   protonTier?: string | null;
   metascore?: string | null;
+  reviewPercentage?: number | null;
+  buildId?: string | null;
+  installDir?: string | null;
+  platforms?: string[];
+  steamDeckCategory?: string | null;
+  recommendations?: number | null;
+  achievementsTotal?: number | null;
+  publisher?: string | null;
+  priceLabel?: string | null;
+  depotSizeBytes?: number | null;
+  launchExecutables?: SteamLaunchEntry[];
+  screenshots?: SteamScreenshot[];
   coverUrl?: string | null;
   headerUrl?: string | null;
   heroUrl?: string | null;
@@ -150,6 +187,18 @@ export interface ResolvedStoreArt {
   genres?: string[];
   protonTier?: string | null;
   metascore?: string | null;
+  reviewPercentage?: number | null;
+  buildId?: string | null;
+  installDir?: string | null;
+  platforms?: string[];
+  steamDeckCategory?: string | null;
+  recommendations?: number | null;
+  achievementsTotal?: number | null;
+  publisher?: string | null;
+  priceLabel?: string | null;
+  depotSizeBytes?: number | null;
+  launchExecutables?: SteamLaunchEntry[];
+  screenshots?: SteamScreenshot[];
   coverUrl?: string | null;
   headerUrl?: string | null;
   heroUrl?: string | null;

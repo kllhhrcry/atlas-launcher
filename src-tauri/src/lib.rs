@@ -221,6 +221,8 @@ pub fn run() {
             commands::resolve_store_game_artwork,
             commands::match_game_download_options,
             commands::search_steam_store_catalog,
+            commands::fetch_steam_featured_catalog,
+            commands::fetch_steam_game_details,
             commands::add_catalog_game_to_library,
             commands::get_boost_status,
             commands::set_boost_enabled,

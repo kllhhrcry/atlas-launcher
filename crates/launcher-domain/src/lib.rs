@@ -59,6 +59,90 @@ pub struct Game {
     pub logo_url: String,
     pub header_url: String,
     pub palette: GamePalette,
+    #[serde(default)]
+    pub screenshots: Vec<SteamScreenshot>,
+    #[serde(default)]
+    pub review_percentage: Option<u8>,
+    #[serde(default)]
+    pub metacritic_score: Option<u8>,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub steam_deck_category: Option<String>,
+}
+
+/// Official Steam Storepage screenshot (thumbnail + full-res 1920x1080 URL).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamScreenshot {
+    pub id: u32,
+    pub thumbnail_url: String,
+    pub full_url: String,
+}
+
+/// Launch target entry parsed from SteamCMD.net PICS `config.launch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamLaunchEntry {
+    pub executable: String,
+    #[serde(default)]
+    pub arguments: Option<String>,
+    #[serde(default)]
+    pub oslist: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+/// Structured Steam PICS / AppInfo data parsed from `https://api.steamcmd.net/v1/info/<app_id>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamPicsInfo {
+    pub app_id: u32,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub app_type: Option<String>,
+    #[serde(default)]
+    pub developer: Option<String>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub release_year: Option<u16>,
+    #[serde(default)]
+    pub review_percentage: Option<u8>,
+    #[serde(default)]
+    pub metacritic_score: Option<u8>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub steam_deck_category: Option<String>,
+    #[serde(default)]
+    pub install_dir: Option<String>,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub depot_size_bytes: Option<u64>,
+    #[serde(default)]
+    pub launch_executables: Vec<SteamLaunchEntry>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub header_url: Option<String>,
+    #[serde(default)]
+    pub hero_url: Option<String>,
+    #[serde(default)]
+    pub logo_url: Option<String>,
+}
+
+/// Featured live Steam Store category section (Top Sellers, New Releases, Specials, Coming Soon).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamFeaturedSection {
+    pub key: String,
+    pub title: String,
+    pub items: Vec<SteamCatalogMatch>,
 }
 
 /// One concrete install or external store copy linked to a canonical `Game`.
@@ -218,6 +302,30 @@ pub struct StoreGameCard {
     #[serde(default)]
     pub metascore: Option<String>,
     #[serde(default)]
+    pub review_percentage: Option<u8>,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub install_dir: Option<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub steam_deck_category: Option<String>,
+    #[serde(default)]
+    pub recommendations: Option<u32>,
+    #[serde(default)]
+    pub achievements_total: Option<u32>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub price_label: Option<String>,
+    #[serde(default)]
+    pub depot_size_bytes: Option<u64>,
+    #[serde(default)]
+    pub launch_executables: Vec<SteamLaunchEntry>,
+    #[serde(default)]
+    pub screenshots: Vec<SteamScreenshot>,
+    #[serde(default)]
     pub cover_url: Option<String>,
     #[serde(default)]
     pub header_url: Option<String>,
@@ -259,6 +367,30 @@ pub struct StoreGameMetadata {
     pub proton_tier: Option<String>,
     #[serde(default)]
     pub metascore: Option<String>,
+    #[serde(default)]
+    pub review_percentage: Option<u8>,
+    #[serde(default)]
+    pub build_id: Option<String>,
+    #[serde(default)]
+    pub install_dir: Option<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub steam_deck_category: Option<String>,
+    #[serde(default)]
+    pub recommendations: Option<u32>,
+    #[serde(default)]
+    pub achievements_total: Option<u32>,
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub price_label: Option<String>,
+    #[serde(default)]
+    pub depot_size_bytes: Option<u64>,
+    #[serde(default)]
+    pub launch_executables: Vec<SteamLaunchEntry>,
+    #[serde(default)]
+    pub screenshots: Vec<SteamScreenshot>,
     #[serde(default)]
     pub cover_url: Option<String>,
     #[serde(default)]

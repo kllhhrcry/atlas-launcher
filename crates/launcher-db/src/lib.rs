@@ -2,7 +2,7 @@ pub mod seed;
 
 use launcher_domain::{
     AppSettings, Game, GamePalette, LauncherError, SourceCatalogItem, SourceFeed,
-    SourceTransferOption, StoreGameCard, StoreGameMetadata,
+    SourceTransferOption, SteamLaunchEntry, SteamScreenshot, StoreGameCard, StoreGameMetadata,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
@@ -362,6 +362,63 @@ impl Database {
             .map_err(|e| LauncherError::Database(e.to_string()))?;
         }
 
+        if current_ver < 5 {
+            let ensure_cols = |table: &str, specs: &[(&str, &str)]| -> Result<(), LauncherError> {
+                let mut stmt = conn
+                    .prepare(&format!("PRAGMA table_info({table})"))
+                    .map_err(|e| LauncherError::Database(e.to_string()))?;
+                let existing: Vec<String> = stmt
+                    .query_map([], |r| r.get::<_, String>(1))
+                    .map_err(|e| LauncherError::Database(e.to_string()))?
+                    .filter_map(Result::ok)
+                    .collect();
+                drop(stmt);
+                for (col, spec) in specs {
+                    if !existing.iter().any(|c| c == col) {
+                        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {col} {spec}"), [])
+                            .map_err(|e| LauncherError::Database(e.to_string()))?;
+                    }
+                }
+                Ok(())
+            };
+
+            ensure_cols(
+                "catalog_art_cache",
+                &[
+                    ("review_percentage", "INTEGER"),
+                    ("build_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("install_dir", "TEXT NOT NULL DEFAULT ''"),
+                    ("platforms_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("steam_deck_category", "TEXT NOT NULL DEFAULT ''"),
+                    ("recommendations", "INTEGER"),
+                    ("achievements_total", "INTEGER"),
+                    ("publisher", "TEXT NOT NULL DEFAULT ''"),
+                    ("price_label", "TEXT NOT NULL DEFAULT ''"),
+                    ("depot_size_bytes", "INTEGER"),
+                    ("launch_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("screenshots_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ],
+            )?;
+
+            ensure_cols(
+                "games",
+                &[
+                    ("screenshots_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("review_percentage", "INTEGER"),
+                    ("metacritic_score", "INTEGER"),
+                    ("build_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("platforms_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("steam_deck_category", "TEXT NOT NULL DEFAULT ''"),
+                ],
+            )?;
+
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (5, strftime('%s','now'))",
+                [],
+            )
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
+        }
+
         Ok(())
     }
 
@@ -442,6 +499,10 @@ impl Database {
             serde_json::to_string(&g.genres).map_err(|e| LauncherError::Database(e.to_string()))?;
         let palette_json =
             serde_json::to_string(&g.palette).map_err(|e| LauncherError::Database(e.to_string()))?;
+        let screenshots_json = serde_json::to_string(&g.screenshots)
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
+        let platforms_json = serde_json::to_string(&g.platforms)
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
 
         conn.execute(
             r#"
@@ -450,13 +511,17 @@ impl Database {
                 genres_json, origin, installed, favorite, hidden, playtime_seconds,
                 last_played_label, size_bytes, size_label, achievements_unlocked,
                 achievements_total, proton_tier, hltb_main, hltb_extras, hltb_complete,
-                cover_url, hero_url, logo_url, header_url, palette_json, sort_order
+                cover_url, hero_url, logo_url, header_url, palette_json, sort_order,
+                screenshots_json, review_percentage, metacritic_score, build_id,
+                platforms_json, steam_deck_category
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7,
                 ?8, ?9, ?10, ?11, ?12, ?13,
                 ?14, ?15, ?16, ?17,
                 ?18, ?19, ?20, ?21, ?22,
-                ?23, ?24, ?25, ?26, ?27, ?28
+                ?23, ?24, ?25, ?26, ?27, ?28,
+                ?29, ?30, ?31, ?32,
+                ?33, ?34
             )
             ON CONFLICT(dedup_key) DO UPDATE SET
                 title = excluded.title,
@@ -469,12 +534,19 @@ impl Database {
                 favorite = excluded.favorite,
                 playtime_seconds = MAX(games.playtime_seconds, excluded.playtime_seconds),
                 last_played_label = excluded.last_played_label,
+                achievements_total = MAX(games.achievements_total, excluded.achievements_total),
                 proton_tier = CASE WHEN excluded.proton_tier != '' THEN excluded.proton_tier ELSE games.proton_tier END,
                 cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE games.cover_url END,
                 hero_url = CASE WHEN excluded.hero_url != '' THEN excluded.hero_url ELSE games.hero_url END,
                 logo_url = CASE WHEN excluded.logo_url != '' THEN excluded.logo_url ELSE games.logo_url END,
                 header_url = CASE WHEN excluded.header_url != '' THEN excluded.header_url ELSE games.header_url END,
-                palette_json = excluded.palette_json
+                palette_json = excluded.palette_json,
+                screenshots_json = CASE WHEN excluded.screenshots_json != '[]' THEN excluded.screenshots_json ELSE games.screenshots_json END,
+                review_percentage = COALESCE(excluded.review_percentage, games.review_percentage),
+                metacritic_score = COALESCE(excluded.metacritic_score, games.metacritic_score),
+                build_id = CASE WHEN excluded.build_id != '' THEN excluded.build_id ELSE games.build_id END,
+                platforms_json = CASE WHEN excluded.platforms_json != '[]' THEN excluded.platforms_json ELSE games.platforms_json END,
+                steam_deck_category = CASE WHEN excluded.steam_deck_category != '' THEN excluded.steam_deck_category ELSE games.steam_deck_category END
             "#,
             params![
                 g.id,
@@ -505,6 +577,12 @@ impl Database {
                 g.header_url,
                 palette_json,
                 sort_order,
+                screenshots_json,
+                g.review_percentage,
+                g.metacritic_score,
+                g.build_id.as_deref().unwrap_or(""),
+                platforms_json,
+                g.steam_deck_category.as_deref().unwrap_or(""),
             ],
         )
         .map_err(|e| LauncherError::Database(e.to_string()))?;
@@ -521,7 +599,9 @@ impl Database {
                     genres_json, origin, installed, favorite, hidden, playtime_seconds,
                     last_played_label, size_bytes, size_label, achievements_unlocked,
                     achievements_total, proton_tier, hltb_main, hltb_extras, hltb_complete,
-                    cover_url, hero_url, logo_url, header_url, palette_json
+                    cover_url, hero_url, logo_url, header_url, palette_json,
+                    screenshots_json, review_percentage, metacritic_score, build_id,
+                    platforms_json, steam_deck_category
                 FROM games
                 WHERE hidden = 0
                 ORDER BY sort_order ASC, title ASC
@@ -1013,13 +1093,28 @@ impl Database {
         let conn = self.conn.lock().expect("db mutex poisoned");
         let genres_json = serde_json::to_string(&meta.genres)
             .map_err(|e| LauncherError::Database(e.to_string()))?;
+        let platforms_json = serde_json::to_string(&meta.platforms)
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
+        let launch_json = serde_json::to_string(&meta.launch_executables)
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
+        let screenshots_json = serde_json::to_string(&meta.screenshots)
+            .map_err(|e| LauncherError::Database(e.to_string()))?;
         conn.execute(
             r#"
             INSERT INTO catalog_art_cache (
                 normalized_title, steam_app_id, cover_url, header_url, hero_url, resolved_at,
-                canonical_title, developer, release_year, summary, genres_json, logo_url, proton_tier, metascore
+                canonical_title, developer, release_year, summary, genres_json, logo_url, proton_tier, metascore,
+                review_percentage, build_id, install_dir, platforms_json, steam_deck_category,
+                recommendations, achievements_total, publisher, price_label, depot_size_bytes,
+                launch_json, screenshots_json
             )
-            VALUES (?1, ?2, ?3, ?4, ?5, strftime('%s','now'), ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            VALUES (
+                ?1, ?2, ?3, ?4, ?5, strftime('%s','now'),
+                ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21, ?22, ?23,
+                ?24, ?25
+            )
             ON CONFLICT(normalized_title) DO UPDATE SET
                 steam_app_id = COALESCE(excluded.steam_app_id, catalog_art_cache.steam_app_id),
                 cover_url = CASE WHEN excluded.cover_url != '' THEN excluded.cover_url ELSE catalog_art_cache.cover_url END,
@@ -1033,6 +1128,18 @@ impl Database {
                 logo_url = CASE WHEN excluded.logo_url != '' THEN excluded.logo_url ELSE catalog_art_cache.logo_url END,
                 proton_tier = CASE WHEN excluded.proton_tier != '' THEN excluded.proton_tier ELSE catalog_art_cache.proton_tier END,
                 metascore = COALESCE(excluded.metascore, catalog_art_cache.metascore),
+                review_percentage = COALESCE(excluded.review_percentage, catalog_art_cache.review_percentage),
+                build_id = CASE WHEN excluded.build_id != '' THEN excluded.build_id ELSE catalog_art_cache.build_id END,
+                install_dir = CASE WHEN excluded.install_dir != '' THEN excluded.install_dir ELSE catalog_art_cache.install_dir END,
+                platforms_json = CASE WHEN excluded.platforms_json != '[]' THEN excluded.platforms_json ELSE catalog_art_cache.platforms_json END,
+                steam_deck_category = CASE WHEN excluded.steam_deck_category != '' THEN excluded.steam_deck_category ELSE catalog_art_cache.steam_deck_category END,
+                recommendations = COALESCE(excluded.recommendations, catalog_art_cache.recommendations),
+                achievements_total = COALESCE(excluded.achievements_total, catalog_art_cache.achievements_total),
+                publisher = CASE WHEN excluded.publisher != '' THEN excluded.publisher ELSE catalog_art_cache.publisher END,
+                price_label = CASE WHEN excluded.price_label != '' THEN excluded.price_label ELSE catalog_art_cache.price_label END,
+                depot_size_bytes = COALESCE(excluded.depot_size_bytes, catalog_art_cache.depot_size_bytes),
+                launch_json = CASE WHEN excluded.launch_json != '[]' THEN excluded.launch_json ELSE catalog_art_cache.launch_json END,
+                screenshots_json = CASE WHEN excluded.screenshots_json != '[]' THEN excluded.screenshots_json ELSE catalog_art_cache.screenshots_json END,
                 resolved_at = excluded.resolved_at
             "#,
             params![
@@ -1049,6 +1156,18 @@ impl Database {
                 meta.logo_url.as_deref().unwrap_or(""),
                 meta.proton_tier.as_deref().unwrap_or(""),
                 meta.metascore.as_deref(),
+                meta.review_percentage,
+                meta.build_id.as_deref().unwrap_or(""),
+                meta.install_dir.as_deref().unwrap_or(""),
+                platforms_json,
+                meta.steam_deck_category.as_deref().unwrap_or(""),
+                meta.recommendations,
+                meta.achievements_total,
+                meta.publisher.as_deref().unwrap_or(""),
+                meta.price_label.as_deref().unwrap_or(""),
+                meta.depot_size_bytes.map(|b| b as i64),
+                launch_json,
+                screenshots_json,
             ],
         )
         .map_err(|e| LauncherError::Database(e.to_string()))?;
@@ -1085,18 +1204,24 @@ impl Database {
             SELECT
                 normalized_title, canonical_title, steam_app_id, developer, release_year,
                 summary, genres_json, proton_tier, metascore,
-                cover_url, header_url, hero_url, logo_url
+                cover_url, header_url, hero_url, logo_url,
+                review_percentage, build_id, install_dir, platforms_json, steam_deck_category,
+                recommendations, achievements_total, publisher, price_label, depot_size_bytes,
+                launch_json, screenshots_json
             FROM catalog_art_cache
             WHERE normalized_title = ?1
             "#,
             params![normalized_title],
             |r| {
                 let opt_str = |idx: usize| -> rusqlite::Result<Option<String>> {
-                    let s: String = r.get(idx)?;
+                    let s: String = r.get::<_, Option<String>>(idx)?.unwrap_or_default();
                     Ok((!s.trim().is_empty()).then_some(s))
                 };
-                let genres_json: String = r.get(6)?;
-                let genres: Vec<String> = serde_json::from_str(&genres_json).unwrap_or_default();
+                let genres_json: String = r.get::<_, Option<String>>(6)?.unwrap_or_else(|| "[]".into());
+                let platforms_json: String = r.get::<_, Option<String>>(16)?.unwrap_or_else(|| "[]".into());
+                let launch_json: String = r.get::<_, Option<String>>(23)?.unwrap_or_else(|| "[]".into());
+                let shots_json: String = r.get::<_, Option<String>>(24)?.unwrap_or_else(|| "[]".into());
+                let depot_sz: Option<i64> = r.get(22)?;
                 Ok(StoreGameMetadata {
                     normalized_title: r.get(0)?,
                     canonical_title: opt_str(1)?,
@@ -1104,9 +1229,23 @@ impl Database {
                     developer: opt_str(3)?,
                     release_year: r.get(4)?,
                     summary: opt_str(5)?,
-                    genres,
+                    genres: serde_json::from_str(&genres_json).unwrap_or_default(),
                     proton_tier: opt_str(7)?,
                     metascore: r.get(8)?,
+                    review_percentage: r.get(13)?,
+                    build_id: opt_str(14)?,
+                    install_dir: opt_str(15)?,
+                    platforms: serde_json::from_str(&platforms_json).unwrap_or_default(),
+                    steam_deck_category: opt_str(17)?,
+                    recommendations: r.get(18)?,
+                    achievements_total: r.get(19)?,
+                    publisher: opt_str(20)?,
+                    price_label: opt_str(21)?,
+                    depot_size_bytes: depot_sz.map(|b| b.max(0) as u64),
+                    launch_executables: serde_json::from_str::<Vec<SteamLaunchEntry>>(&launch_json)
+                        .unwrap_or_default(),
+                    screenshots: serde_json::from_str::<Vec<SteamScreenshot>>(&shots_json)
+                        .unwrap_or_default(),
                     cover_url: opt_str(9)?,
                     header_url: opt_str(10)?,
                     hero_url: opt_str(11)?,
@@ -1212,7 +1351,19 @@ impl Database {
                 MAX(c.size_label) AS size_label,
                 MAX(c.size_bytes) AS max_size_bytes,
                 MAX(CASE WHEN c.transfers_json LIKE '%"protocol":"https"%' THEN 1 ELSE 0 END) AS has_https,
-                MAX(CASE WHEN c.transfers_json LIKE '%"protocol":"torrent"%' THEN 1 ELSE 0 END) AS has_torrent
+                MAX(CASE WHEN c.transfers_json LIKE '%"protocol":"torrent"%' THEN 1 ELSE 0 END) AS has_torrent,
+                COALESCE(MAX(a.review_percentage), MAX(g.review_percentage)) AS review_percentage,
+                COALESCE(NULLIF(MAX(a.build_id), ''), NULLIF(MAX(g.build_id), '')) AS build_id,
+                NULLIF(MAX(a.install_dir), '') AS install_dir,
+                COALESCE(NULLIF(MAX(a.platforms_json), '[]'), NULLIF(MAX(g.platforms_json), '[]'), '[]') AS platforms_json,
+                COALESCE(NULLIF(MAX(a.steam_deck_category), ''), NULLIF(MAX(g.steam_deck_category), '')) AS steam_deck_category,
+                MAX(a.recommendations) AS recommendations,
+                COALESCE(MAX(a.achievements_total), MAX(g.achievements_total)) AS achievements_total,
+                NULLIF(MAX(a.publisher), '') AS publisher,
+                NULLIF(MAX(a.price_label), '') AS price_label,
+                MAX(a.depot_size_bytes) AS depot_size_bytes,
+                COALESCE(NULLIF(MAX(a.launch_json), '[]'), '[]') AS launch_json,
+                COALESCE(NULLIF(MAX(a.screenshots_json), '[]'), NULLIF(MAX(g.screenshots_json), '[]'), '[]') AS screenshots_json
             {base_from}
             GROUP BY c.normalized_title
             ORDER BY {order_clause}
@@ -1275,6 +1426,11 @@ impl Database {
                 .filter(|s| !s.is_empty())
                 .or_else(|| base_cdn.as_ref().map(|b| format!("{b}/logo.png")));
 
+            let platforms_json: String = r.get::<_, Option<String>>(26)?.unwrap_or_else(|| "[]".into());
+            let launch_json: String = r.get::<_, Option<String>>(33)?.unwrap_or_else(|| "[]".into());
+            let shots_json: String = r.get::<_, Option<String>>(34)?.unwrap_or_else(|| "[]".into());
+            let depot_sz: Option<i64> = r.get(32)?;
+
             Ok(StoreGameCard {
                 dedup_key: r.get(0)?,
                 title,
@@ -1286,6 +1442,18 @@ impl Database {
                 genres,
                 proton_tier: r.get(9)?,
                 metascore: r.get(10)?,
+                review_percentage: r.get(23)?,
+                build_id: r.get(24)?,
+                install_dir: r.get(25)?,
+                platforms: serde_json::from_str(&platforms_json).unwrap_or_default(),
+                steam_deck_category: r.get(27)?,
+                recommendations: r.get(28)?,
+                achievements_total: r.get(29)?,
+                publisher: r.get(30)?,
+                price_label: r.get(31)?,
+                depot_size_bytes: depot_sz.map(|b| b.max(0) as u64),
+                launch_executables: serde_json::from_str(&launch_json).unwrap_or_default(),
+                screenshots: serde_json::from_str(&shots_json).unwrap_or_default(),
                 cover_url,
                 header_url,
                 hero_url,
@@ -1432,8 +1600,15 @@ fn map_catalog_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SourceCatalogItem>
 fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
     let genres_json: String = r.get(7)?;
     let palette_json: String = r.get(26)?;
+    let screenshots_json: String = r.get::<_, Option<String>>(27)?.unwrap_or_else(|| "[]".into());
+    let build_id: String = r.get::<_, Option<String>>(30)?.unwrap_or_default();
+    let platforms_json: String = r.get::<_, Option<String>>(31)?.unwrap_or_else(|| "[]".into());
+    let steam_deck: String = r.get::<_, Option<String>>(32)?.unwrap_or_default();
+
     let genres: Vec<String> = serde_json::from_str(&genres_json).unwrap_or_default();
     let palette: GamePalette = serde_json::from_str(&palette_json).unwrap_or_default();
+    let screenshots: Vec<SteamScreenshot> = serde_json::from_str(&screenshots_json).unwrap_or_default();
+    let platforms: Vec<String> = serde_json::from_str(&platforms_json).unwrap_or_default();
 
     Ok(Game {
         id: r.get(0)?,
@@ -1463,6 +1638,12 @@ fn map_game_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Game> {
         logo_url: r.get(24)?,
         header_url: r.get(25)?,
         palette,
+        screenshots,
+        review_percentage: r.get(28)?,
+        metacritic_score: r.get(29)?,
+        build_id: (!build_id.trim().is_empty()).then_some(build_id),
+        platforms,
+        steam_deck_category: (!steam_deck.trim().is_empty()).then_some(steam_deck),
     })
 }
 

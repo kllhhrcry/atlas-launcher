@@ -111,18 +111,29 @@ export const useLauncherStore = create<LauncherStore>((set, get) => ({
       ipc.listTransfers(),
     ]);
     const isDesktop = ipc.isDesktopRuntime();
+    const previewCfg = !isDesktop
+      ? ((window as unknown as { __ATLAS_PREVIEW__?: { theme?: string; route?: RouteId; libraryHome?: boolean; selectedGameId?: string } }).__ATLAS_PREVIEW__ ?? null)
+      : null;
+    const effectiveSettings = previewCfg?.theme
+      ? { ...settings, activeTheme: previewCfg.theme as AppSettings["activeTheme"] }
+      : settings;
     const resolvedGames = isDesktop ? games : games.length ? games : FALLBACK_GAMES;
-    const route: RouteId =
-      resolvedGames.length === 0 ? "library" : settings.activeTheme === "hearth-dark" ? "home" : "library";
+    const route: RouteId = previewCfg?.route
+      ? previewCfg.route
+      : resolvedGames.length === 0
+        ? "library"
+        : effectiveSettings.activeTheme === "hearth-dark"
+          ? "home"
+          : "library";
     set({
       games: resolvedGames,
-      selectedGameId: resolvedGames[0]?.id ?? "",
+      selectedGameId: previewCfg?.selectedGameId ?? resolvedGames[0]?.id ?? "",
       sources,
       themes,
       plugins,
-      settings,
+      settings: effectiveSettings,
       route,
-      libraryHome: settings.activeTheme === "glass-dusk",
+      libraryHome: previewCfg?.libraryHome ?? effectiveSettings.activeTheme === "glass-dusk",
       downloads: isDesktop ? [] : INITIAL_DOWNLOADS,
     });
     for (const snap of transfers) {

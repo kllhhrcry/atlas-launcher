@@ -10,11 +10,39 @@ import {
   X,
 } from "lucide-react";
 import { DownloadOptionsModal, type DownloadTarget } from "../components/DownloadOptionsModal";
+import { ScreenshotGallery } from "../components/ScreenshotGallery";
+import { SteamPicsStrip } from "../components/SteamPicsStrip";
 import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
-import type { ResolvedStoreArt, SourceCatalogItem, SteamCatalogMatch, StoreGameCard } from "../types";
+import type {
+  ResolvedStoreArt,
+  SourceCatalogItem,
+  SteamCatalogMatch,
+  SteamFeaturedSection,
+  StoreGameCard,
+} from "../types";
 
 const PAGE_SIZE = 48;
+
+function steamHitToCard(hit: SteamCatalogMatch): StoreGameCard {
+  return {
+    dedupKey: `steam:${hit.appId}`,
+    title: hit.title,
+    normalizedTitle: hit.title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(),
+    steamAppId: hit.appId,
+    metascore: hit.metascore ?? null,
+    priceLabel: hit.priceLabel ?? null,
+    coverUrl: hit.coverUrl,
+    headerUrl: hit.headerUrl,
+    heroUrl: hit.heroUrl,
+    logoUrl: hit.logoUrl,
+    sourceCount: 0,
+    sourceNames: ["Steam Store"],
+    releaseCount: 0,
+    hasHttps: false,
+    hasTorrent: false,
+  };
+}
 
 export const SourcesPage: React.FC = () => {
   const sources = useLauncherStore((s) => s.sources);
@@ -25,28 +53,58 @@ export const SourcesPage: React.FC = () => {
   const openGame = useLauncherStore((s) => s.openGame);
   const showToast = useLauncherStore((s) => s.showToast);
 
-  const [mode, setMode] = useState<"browse" | "steam">("browse");
+  // Default to live Steam Store when no JSON feeds are configured yet; switch to My Sources when feeds exist
+  const [mode, setMode] = useState<"steam" | "browse">(sources.length > 0 ? "browse" : "steam");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"newest" | "sources" | "title" | "size">("newest");
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
 
-  // Deduplicated Store Grid state
+  // Deduplicated JSON Sources Store Grid state
   const [storeGames, setStoreGames] = useState<StoreGameCard[]>([]);
   const [storeTotal, setStoreTotal] = useState(0);
   const [storeLoading, setStoreLoading] = useState(false);
   const [artOverrides, setArtOverrides] = useState<Record<string, ResolvedStoreArt>>({});
   const artRequestedRef = useRef<Set<string>>(new Set());
 
-  // Selected Store Game Detail view
-  const [selectedCard, setSelectedCard] = useState<StoreGameCard | null>(null);
-  const [detailReleases, setDetailReleases] = useState<SourceCatalogItem[]>([]);
-  const [detailLoading, setDetailLoading] = useState(false);
-
-  // Steam Store search state
+  // Live Steam Store Featured + Search state
+  const [featuredSections, setFeaturedSections] = useState<SteamFeaturedSection[]>([]);
+  const [activeSectionKey, setActiveSectionKey] = useState<string>("top_sellers");
+  const [featuredLoading, setFeaturedLoading] = useState(false);
   const [steamResults, setSteamResults] = useState<SteamCatalogMatch[]>([]);
   const [steamLoading, setSteamLoading] = useState(false);
   const [steamError, setSteamError] = useState<string | null>(null);
+
+  // Unified in-page Store Game Detail view (works for both Steam Store & JSON Source games)
+  const [selectedCard, setSelectedCard] = useState<StoreGameCard | null>(null);
+  const [selectedDetails, setSelectedDetails] = useState<ResolvedStoreArt | null>(null);
+  const [selectedDetailsLoading, setSelectedDetailsLoading] = useState(false);
+  const [detailReleases, setDetailReleases] = useState<SourceCatalogItem[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [downloadTarget, setDownloadTarget] = useState<DownloadTarget | null>(null);
+
+  // Load real live Steam Featured Categories once on mount
+  useEffect(() => {
+    let active = true;
+    setFeaturedLoading(true);
+    void ipc
+      .fetchSteamFeaturedCatalog()
+      .then((sections) => {
+        if (!active) return;
+        setFeaturedSections(sections);
+        if (sections.length > 0 && !sections.some((s) => s.key === activeSectionKey)) {
+          setActiveSectionKey(sections[0].key);
+        }
+      })
+      .catch((err) => {
+        if (active) setSteamError(String(err));
+      })
+      .finally(() => {
+        if (active) setFeaturedLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadStoreGrid = useCallback(
     async (appendOffset = 0) => {
@@ -77,7 +135,7 @@ export const SourcesPage: React.FC = () => {
     }
   }, [mode, sourcesRevision, loadStoreGrid]);
 
-  // Lazily resolve & SQLite-cache full canonical Steam Store metadata + art for visible Store cards.
+  // Lazily resolve & SQLite-cache SteamCMD PICS + Steam Store metadata for visible JSON Source cards
   useEffect(() => {
     if (mode !== "browse" || storeGames.length === 0) return;
     let cancelled = false;
@@ -106,7 +164,7 @@ export const SourcesPage: React.FC = () => {
             setArtOverrides((prev) => ({ ...prev, [card.normalizedTitle]: meta }));
           }
         } catch {
-          // Non-fatal fallback
+          // Non-fatal
         }
       }
     })();
@@ -116,28 +174,52 @@ export const SourcesPage: React.FC = () => {
     };
   }, [mode, storeGames, artOverrides]);
 
-  // Load all matching releases when opening an in-page Store Game Detail view
+  // Load full SteamCMD.net PICS + Steam Store screenshots + JSON Source download options when opening a game detail
   useEffect(() => {
-    if (!selectedCard) return;
+    if (!selectedCard) {
+      setSelectedDetails(null);
+      setDetailReleases([]);
+      return;
+    }
     let active = true;
+    const existing = artOverrides[selectedCard.normalizedTitle];
+    const appId = selectedCard.steamAppId ?? existing?.steamAppId ?? null;
+
+    setSelectedDetailsLoading(true);
+    const metaPromise = appId
+      ? ipc.fetchSteamGameDetails(appId, selectedCard.title)
+      : ipc.resolveStoreGameArtwork(selectedCard.normalizedTitle, selectedCard.title, null);
+
+    void metaPromise
+      .then((det) => {
+        if (!active) return;
+        setSelectedDetails(det);
+        setArtOverrides((prev) => ({ ...prev, [selectedCard.normalizedTitle]: det }));
+      })
+      .catch(() => {
+        if (active) setSelectedDetails(existing ?? null);
+      })
+      .finally(() => {
+        if (active) setSelectedDetailsLoading(false);
+      });
+
     setDetailLoading(true);
-    const resolvedArt = artOverrides[selectedCard.normalizedTitle];
-    const appId = selectedCard.steamAppId ?? resolvedArt?.steamAppId ?? null;
     void ipc
       .matchGameDownloadOptions(selectedCard.normalizedTitle || selectedCard.title, appId)
       .then((rows) => {
         if (active) setDetailReleases(rows);
       })
-      .catch((err) => {
-        if (active) showToast(String(err));
+      .catch(() => {
+        if (active) setDetailReleases([]);
       })
       .finally(() => {
         if (active) setDetailLoading(false);
       });
+
     return () => {
       active = false;
     };
-  }, [selectedCard, artOverrides, sourcesRevision, showToast]);
+  }, [selectedCard, sourcesRevision]);
 
   // Live Steam Store search
   useEffect(() => {
@@ -160,63 +242,46 @@ export const SourcesPage: React.FC = () => {
     return () => clearTimeout(t);
   }, [mode, query]);
 
-  const handleAddCardToLibrary = async (card: StoreGameCard) => {
-    const art = artOverrides[card.normalizedTitle];
+  const handleAddCardToLibrary = async (card: StoreGameCard, meta?: ResolvedStoreArt | null) => {
+    const title = meta?.canonicalTitle || card.title;
+    const appId = meta?.steamAppId ?? card.steamAppId ?? null;
     try {
       const g = await ipc.addCatalogGameToLibrary({
-        title: card.title,
-        steamAppId: card.steamAppId ?? art?.steamAppId ?? null,
-        summary: `Available from ${card.sourceNames.join(", ")}`,
-        sizeLabel: card.sizeLabel,
-        sizeBytes: card.sizeBytes,
+        title,
+        steamAppId: appId,
+        summary: meta?.summary || card.summary || null,
+        sizeLabel: card.sizeLabel ?? null,
+        sizeBytes: card.sizeBytes ?? meta?.depotSizeBytes ?? null,
       });
       const updatedGames = await ipc.listGames();
-      useLauncherStore.setState({ games: updatedGames.length ? updatedGames : [g, ...games] });
+      const merged = updatedGames.some((x) => x.id === g.id) ? updatedGames : [g, ...games];
+      useLauncherStore.setState({ games: merged });
       openGame(g.id);
-      showToast(`Added "${card.title}" to your Library`);
-    } catch (err) {
-      showToast(String(err));
-    }
-  };
-
-  const handleAddSteamGameToLibrary = async (hit: SteamCatalogMatch) => {
-    try {
-      const g = await ipc.addCatalogGameToLibrary({
-        title: hit.title,
-        steamAppId: hit.appId,
-        summary: hit.priceLabel ? `Steam Store (${hit.priceLabel})` : "Added from Steam Store catalog",
-      });
-      const updatedGames = await ipc.listGames();
-      useLauncherStore.setState({ games: updatedGames.length ? updatedGames : [g, ...games] });
-      openGame(g.id);
-      showToast(`Added "${hit.title}" to your Library`);
+      showToast(`Added "${title}" to your Library`);
     } catch (err) {
       showToast(String(err));
     }
   };
 
   const enabledSources = sources.filter((s) => s.enabled);
-  const featured =
+  const currentSteamSection =
+    featuredSections.find((s) => s.key === activeSectionKey) ?? featuredSections[0] ?? null;
+  const visibleSteamItems = query.trim() ? steamResults : currentSteamSection?.items ?? [];
+  const featuredSteamHero =
+    !query.trim() && mode === "steam" && !selectedCard ? visibleSteamItems[0] ?? null : null;
+  const featuredSourceHero =
     !query.trim() && !activeSourceId && mode === "browse" && !selectedCard
-      ? storeGames.find((g) => Boolean(g.heroUrl || g.headerUrl || artOverrides[g.normalizedTitle]?.headerUrl)) ?? storeGames[0]
+      ? storeGames.find((g) => Boolean(g.heroUrl || g.headerUrl || artOverrides[g.normalizedTitle]?.headerUrl)) ??
+        storeGames[0]
       : null;
 
   return (
     <div className="scroll-area">
       <div className="content-pad" style={{ display: "flex", flexDirection: "column", gap: 20 }}>
-        {/* Single calm, minimal Store toolbar */}
+        {/* Calm Store Toolbar */}
         <div className="atlas-store-toolbar anim-in">
           <div style={{ display: "flex", alignItems: "center", gap: 12, flex: 1, minWidth: 240 }}>
             <div data-slot="view-switcher">
-              <button
-                className={`vs-btn ${mode === "browse" ? "active" : ""}`}
-                onClick={() => {
-                  setMode("browse");
-                  setSelectedCard(null);
-                }}
-              >
-                Store
-              </button>
               <button
                 className={`vs-btn ${mode === "steam" ? "active" : ""}`}
                 onClick={() => {
@@ -224,11 +289,20 @@ export const SourcesPage: React.FC = () => {
                   setSelectedCard(null);
                 }}
               >
-                Steam Catalog
+                Steam Store
+              </button>
+              <button
+                className={`vs-btn ${mode === "browse" ? "active" : ""}`}
+                onClick={() => {
+                  setMode("browse");
+                  setSelectedCard(null);
+                }}
+              >
+                My Sources{sources.length > 0 ? ` (${sources.length})` : ""}
               </button>
             </div>
 
-            <div className="sb-search" style={{ flex: 1, maxWidth: 360 }}>
+            <div className="sb-search" style={{ flex: 1, maxWidth: 380 }}>
               <Search size={13} />
               <input
                 value={query}
@@ -236,7 +310,7 @@ export const SourcesPage: React.FC = () => {
                   setQuery(e.target.value);
                   if (selectedCard) setSelectedCard(null);
                 }}
-                placeholder={mode === "steam" ? "Search Steam catalog..." : "Search store..."}
+                placeholder={mode === "steam" ? "Search live Steam Store..." : "Search indexed JSON sources..."}
               />
               {query && (
                 <button className="win-btn" style={{ width: 20, height: 20 }} onClick={() => setQuery("")} title="Clear">
@@ -251,7 +325,14 @@ export const SourcesPage: React.FC = () => {
               <select
                 value={sort}
                 onChange={(e) => setSort(e.target.value as "newest" | "sources" | "title" | "size")}
-                style={{ background: "var(--bg-surface)", border: "1px solid var(--line-1)", borderRadius: "var(--r-sm)", padding: "5px 9px", fontSize: 12, color: "var(--fg-2)" }}
+                style={{
+                  background: "var(--bg-surface)",
+                  border: "1px solid var(--line-1)",
+                  borderRadius: "var(--r-sm)",
+                  padding: "5px 9px",
+                  fontSize: 12,
+                  color: "var(--fg-2)",
+                }}
                 title="Sort games"
               >
                 <option value="newest">Newest</option>
@@ -272,17 +353,20 @@ export const SourcesPage: React.FC = () => {
           </div>
         </div>
 
-        {/* IN-PAGE STORE GAME DETAIL VIEW */}
+        {/* UNIFIED IN-PAGE STORE GAME DETAIL VIEW (SteamCMD PICS + Storepage Screenshots + Download Options) */}
         {selectedCard && (() => {
-          const meta = artOverrides[selectedCard.normalizedTitle];
+          const meta = selectedDetails ?? artOverrides[selectedCard.normalizedTitle] ?? null;
           const displayTitle = meta?.canonicalTitle || selectedCard.title;
           const developer = meta?.developer || selectedCard.developer;
           const releaseYear = meta?.releaseYear ?? selectedCard.releaseYear;
           const summary = meta?.summary || selectedCard.summary;
           const genres = meta?.genres?.length ? meta.genres : selectedCard.genres ?? [];
           const protonTier = meta?.protonTier || selectedCard.protonTier;
-          const hero = selectedCard.heroUrl ?? meta?.heroUrl ?? selectedCard.headerUrl ?? meta?.headerUrl;
-          const logoUrl = selectedCard.logoUrl ?? meta?.logoUrl;
+          const hero = meta?.heroUrl ?? selectedCard.heroUrl ?? meta?.headerUrl ?? selectedCard.headerUrl;
+          const logoUrl = meta?.logoUrl ?? selectedCard.logoUrl;
+          const screenshots = meta?.screenshots?.length ? meta.screenshots : selectedCard.screenshots ?? [];
+          const appId = meta?.steamAppId ?? selectedCard.steamAppId ?? null;
+
           return (
             <div className="atlas-store-detail anim-in">
               <div className="atlas-store-detail-hero">
@@ -305,103 +389,258 @@ export const SourcesPage: React.FC = () => {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 16, flexWrap: "wrap" }}>
                     <div>
                       {logoUrl ? (
-                        <img src={logoUrl} alt={displayTitle} style={{ maxHeight: 54, maxWidth: 280, objectFit: "contain", marginBottom: 6, display: "block" }} />
-                      ) : (
-                        <h1 style={{ margin: 0, fontSize: 28, letterSpacing: "-0.02em" }}>{displayTitle}</h1>
-                      )}
+                        <img
+                          src={logoUrl}
+                          alt={displayTitle}
+                          style={{ maxHeight: 58, maxWidth: 300, objectFit: "contain", marginBottom: 6, display: "block" }}
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).style.display = "none";
+                          }}
+                        />
+                      ) : null}
+                      <h1 style={{ margin: 0, fontSize: logoUrl ? 20 : 28, letterSpacing: "-0.02em" }}>{displayTitle}</h1>
                       <div style={{ fontSize: 12.5, color: "var(--fg-2)", marginTop: 4 }}>
                         {[
                           developer,
                           releaseYear ? String(releaseYear) : null,
                           genres.slice(0, 3).join(", "),
-                          protonTier,
+                          meta?.priceLabel ?? selectedCard.priceLabel,
                         ]
                           .filter(Boolean)
-                          .join(" · ") || selectedCard.sourceNames.join(" · ")}
+                          .join(" · ")}
                       </div>
                     </div>
-                    <button className="btn-subtle" onClick={() => void handleAddCardToLibrary({ ...selectedCard, title: displayTitle })}>
+                    <button className="btn-accent" onClick={() => void handleAddCardToLibrary(selectedCard, meta)}>
                       + Add to Library
                     </button>
                   </div>
                 </div>
               </div>
 
-              <div style={{ padding: 20, display: "flex", flexDirection: "column", gap: 14 }}>
+              <div style={{ padding: 22, display: "flex", flexDirection: "column", gap: 20 }}>
+                {selectedDetailsLoading && !summary && (
+                  <div style={{ fontSize: 12.5, color: "var(--fg-3)", display: "flex", alignItems: "center", gap: 8 }}>
+                    <RefreshCw size={13} className="spin" /> Fetching SteamCMD PICS &amp; Storepage details...
+                  </div>
+                )}
+
                 {summary && (
-                  <p style={{ margin: 0, fontSize: 13.5, color: "var(--fg-2)", lineHeight: 1.6, maxWidth: 780 }}>
+                  <p style={{ margin: 0, fontSize: 13.5, color: "var(--fg-2)", lineHeight: 1.65, maxWidth: 860 }}>
                     {summary}
                   </p>
                 )}
 
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: summary ? 6 : 0, borderTop: summary ? "1px solid var(--line-1)" : "none" }}>
-                  <strong style={{ fontSize: 14 }}>
-                    Download Options ({detailLoading ? "..." : detailReleases.length})
-                  </strong>
-                  <span style={{ fontSize: 12, color: "var(--fg-3)" }}>
-                    Release filenames shown below to pick your preferred version
-                  </span>
-                </div>
+                {/* Official Storepage Pictures / Screenshots Gallery with Lightbox */}
+                <ScreenshotGallery screenshots={screenshots} title={displayTitle} />
 
-                {detailReleases.map((item) => (
-                  <div key={item.id} className="atlas-release-row">
-                    <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
-                      <strong style={{ fontSize: 13.5, color: "var(--fg-1)", wordBreak: "break-word" }}>{item.title}</strong>
+                {/* Live SteamCMD.net PICS & Steam Store Metadata Strip */}
+                <SteamPicsStrip
+                  steamAppId={appId}
+                  reviewPercentage={meta?.reviewPercentage ?? selectedCard.reviewPercentage}
+                  recommendations={meta?.recommendations ?? selectedCard.recommendations}
+                  metascore={meta?.metascore ?? selectedCard.metascore}
+                  steamDeckCategory={meta?.steamDeckCategory ?? selectedCard.steamDeckCategory}
+                  protonTier={protonTier}
+                  platforms={meta?.platforms?.length ? meta.platforms : selectedCard.platforms}
+                  buildId={meta?.buildId ?? selectedCard.buildId}
+                  installDir={meta?.installDir ?? selectedCard.installDir}
+                  depotSizeBytes={meta?.depotSizeBytes ?? selectedCard.depotSizeBytes}
+                  achievementsTotal={meta?.achievementsTotal ?? selectedCard.achievementsTotal}
+                  publisher={meta?.publisher ?? selectedCard.publisher}
+                  launchExecutables={meta?.launchExecutables?.length ? meta.launchExecutables : selectedCard.launchExecutables}
+                />
+
+                {/* Matched JSON Source Download Options */}
+                <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 12, borderTop: "1px solid var(--line-1)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                    <strong style={{ fontSize: 14 }}>
+                      Download Options ({detailLoading ? "..." : detailReleases.length})
+                    </strong>
+                    {sources.length === 0 ? (
+                      <button className="btn-subtle" style={{ fontSize: 12 }} onClick={() => openSettingsTab("sources")}>
+                        Add .json Sources in Settings
+                      </button>
+                    ) : (
                       <span style={{ fontSize: 12, color: "var(--fg-3)" }}>
-                        {[item.sourceName, item.sizeLabel, item.uploadDate].filter(Boolean).join(" · ")}
+                        Matched across {enabledSources.length} enabled JSON source{enabledSources.length === 1 ? "" : "s"}
                       </span>
-                    </div>
-
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end", flexShrink: 0 }}>
-                      {item.transfers.map((tr, idx) => {
-                        const isTorrent = tr.protocol === "torrent" || tr.uri.startsWith("magnet:?");
-                        return (
-                          <button
-                            key={`${item.id}-${idx}`}
-                            className={isTorrent ? "btn-subtle" : "btn-accent"}
-                            style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, padding: "7px 13px" }}
-                            onClick={() =>
-                              void addCatalogGameAndDownload({
-                                title: displayTitle,
-                                steamAppId: selectedCard.steamAppId ?? meta?.steamAppId ?? item.steamAppId,
-                                summary,
-                                sizeLabel: item.sizeLabel,
-                                sizeBytes: item.sizeBytes,
-                                protocol: isTorrent ? "torrent" : "https",
-                                uri: tr.uri,
-                                sha256: tr.sha256,
-                              }).catch((err) => showToast(String(err)))
-                            }
-                          >
-                            {isTorrent ? <Magnet size={13} /> : <Download size={13} />}
-                            {isTorrent ? "Magnet" : "Download"}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    )}
                   </div>
-                ))}
+
+                  {!detailLoading && detailReleases.length === 0 && (
+                    <div style={{ fontSize: 12.5, color: "var(--fg-3)", padding: "10px 12px", borderRadius: "var(--r-sm)", background: "var(--bg-elevated)", border: "1px solid var(--line-1)" }}>
+                      {sources.length === 0
+                        ? "No user JSON sources configured yet. Add your own .json source links or files in Settings > Game Sources to see download options here."
+                        : `No matching release found for "${displayTitle}" in your enabled JSON sources.`}
+                    </div>
+                  )}
+
+                  {detailReleases.map((item) => (
+                    <div key={item.id} className="atlas-release-row">
+                      <div style={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
+                        <strong style={{ fontSize: 13.5, color: "var(--fg-1)", wordBreak: "break-word" }}>{item.title}</strong>
+                        <span style={{ fontSize: 12, color: "var(--fg-3)" }}>
+                          {[item.sourceName, item.sizeLabel, item.uploadDate].filter(Boolean).join(" · ")}
+                        </span>
+                      </div>
+
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end", flexShrink: 0 }}>
+                        {item.transfers.map((tr, idx) => {
+                          const isTorrent = tr.protocol === "torrent" || tr.uri.startsWith("magnet:?");
+                          return (
+                            <button
+                              key={`${item.id}-${idx}`}
+                              className={isTorrent ? "btn-subtle" : "btn-accent"}
+                              style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12, padding: "7px 13px" }}
+                              onClick={() =>
+                                void addCatalogGameAndDownload({
+                                  title: displayTitle,
+                                  steamAppId: appId ?? item.steamAppId,
+                                  summary,
+                                  sizeLabel: item.sizeLabel,
+                                  sizeBytes: item.sizeBytes,
+                                  protocol: isTorrent ? "torrent" : "https",
+                                  uri: tr.uri,
+                                  sha256: tr.sha256,
+                                }).catch((err) => showToast(String(err)))
+                              }
+                            >
+                              {isTorrent ? <Magnet size={13} /> : <Download size={13} />}
+                              {isTorrent ? "Magnet" : "Download"}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           );
         })()}
 
-        {/* MODE 1: CALM, ARTWORK-FIRST STORE VIEW */}
+        {/* MODE 1: LIVE STEAM STORE (Featured Categories + Live Search + Click -> SteamCMD PICS + Screenshots) */}
+        {mode === "steam" && !selectedCard && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            {steamError && (
+              <div style={{ fontSize: 12.5, color: "var(--danger)", padding: "10px 12px", borderRadius: "var(--r-sm)", background: "rgba(220,76,76,0.12)" }}>
+                Steam Store lookup failed: {steamError}
+              </div>
+            )}
+
+            {/* Featured Steam Hero */}
+            {featuredSteamHero && (
+              <div
+                className="atlas-store-hero anim-in"
+                onClick={() => setSelectedCard(steamHitToCard(featuredSteamHero))}
+              >
+                <img src={featuredSteamHero.heroUrl || featuredSteamHero.headerUrl} alt={featuredSteamHero.title} />
+                <div className="atlas-store-hero-scrim" />
+                <div className="atlas-store-hero-body">
+                  <span className="gd-eyebrow">
+                    {[currentSteamSection?.title ?? "Steam Store", featuredSteamHero.priceLabel].filter(Boolean).join(" · ")}
+                  </span>
+                  <h2>{featuredSteamHero.title}</h2>
+                  <p>Live from Steam Store &amp; SteamCMD.net PICS — click for full screenshots, build info, and source matches.</p>
+                  <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
+                    <button
+                      className="btn-accent"
+                      style={{ padding: "8px 16px" }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedCard(steamHitToCard(featuredSteamHero));
+                      }}
+                    >
+                      Inspect Game &amp; Screenshots
+                    </button>
+                    <button
+                      className="btn-subtle"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleAddCardToLibrary(steamHitToCard(featuredSteamHero));
+                      }}
+                    >
+                      + Add to Library
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Category filter chips when not searching */}
+            {!query.trim() && featuredSections.length > 0 && (
+              <div className="filter-strip">
+                {featuredSections.map((sec) => (
+                  <button
+                    key={sec.key}
+                    className={`chip ${activeSectionKey === sec.key ? "active" : ""}`}
+                    onClick={() => setActiveSectionKey(sec.key)}
+                  >
+                    {sec.title} ({sec.items.length})
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {(featuredLoading || steamLoading) && visibleSteamItems.length === 0 ? (
+              <div className="atlas-empty-box" style={{ marginTop: 20 }}>
+                <RefreshCw size={20} className="spin" style={{ color: "var(--accent)" }} />
+                <strong style={{ fontSize: 15 }}>Loading live Steam Store...</strong>
+                <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>
+                  Pulling live catalog, PICS info, and storepage screenshots directly from Steam.
+                </span>
+              </div>
+            ) : visibleSteamItems.length === 0 ? (
+              <div className="atlas-empty-box" style={{ marginTop: 20 }}>
+                <Search size={20} style={{ color: "var(--fg-3)" }} />
+                <strong style={{ fontSize: 15 }}>No Steam games matched</strong>
+                <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>
+                  {query.trim() ? `No Steam Store results for "${query}".` : "Type any game title above to search the live Steam Store."}
+                </span>
+              </div>
+            ) : (
+              <div className="atlas-store-grid">
+                {visibleSteamItems.map((hit) => (
+                  <button
+                    key={hit.appId}
+                    className="atlas-store-card"
+                    onClick={() => setSelectedCard(steamHitToCard(hit))}
+                  >
+                    <div className="atlas-steam-art">
+                      <img src={hit.headerUrl} alt={hit.title} loading="lazy" />
+                    </div>
+                    <div className="atlas-store-card-body">
+                      <strong>{hit.title}</strong>
+                      <span>
+                        {[hit.priceLabel, hit.metascore ? `Metacritic ${hit.metascore}` : null, `AppID ${hit.appId}`]
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .join(" · ")}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* MODE 2: USER'S IMPORTED JSON SOURCES STORE VIEW */}
         {mode === "browse" && !selectedCard && (
           <>
             {sources.length === 0 ? (
               <div className="atlas-empty-box anim-in" style={{ marginTop: 32 }}>
                 <Globe size={28} style={{ color: "var(--accent)", opacity: 0.9 }} />
-                <strong style={{ fontSize: 17 }}>No game sources configured yet</strong>
-                <span style={{ fontSize: 13, color: "var(--fg-2)", maxWidth: 440, lineHeight: 1.5 }}>
-                  Add your <code>.json</code> game source links or files in Settings. Once added, your games appear right here automatically.
+                <strong style={{ fontSize: 17 }}>No JSON game sources configured yet</strong>
+                <span style={{ fontSize: 13, color: "var(--fg-2)", maxWidth: 460, lineHeight: 1.5 }}>
+                  Add your own <code>.json</code> game source links or files in Settings. Every game is automatically enriched with real SteamCMD.net PICS metadata and Storepage screenshots.
                 </span>
                 <div style={{ display: "flex", gap: 10, marginTop: 8 }}>
                   <button className="btn-accent" onClick={() => openSettingsTab("sources")}>
                     Add Sources in Settings
                   </button>
                   <button className="btn-subtle" onClick={() => setMode("steam")}>
-                    Browse Steam Catalog
+                    Browse Live Steam Store
                   </button>
                 </div>
               </div>
@@ -411,26 +650,23 @@ export const SourcesPage: React.FC = () => {
                 <strong style={{ fontSize: 15 }}>No games found</strong>
                 <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>
                   {query
-                    ? `No games in your Store matched "${query}".`
-                    : "Enable a source or refresh feeds in Settings to populate the Store."}
+                    ? `No games in your sources matched "${query}".`
+                    : "Enable a source or refresh feeds in Settings to populate your sources."}
                 </span>
               </div>
             ) : (
               <>
-                {/* Featured Store Hero Banner */}
-                {featured && (() => {
-                  const meta = artOverrides[featured.normalizedTitle];
-                  const displayTitle = meta?.canonicalTitle || featured.title;
-                  const developer = meta?.developer || featured.developer;
-                  const releaseYear = meta?.releaseYear ?? featured.releaseYear;
-                  const genres = meta?.genres?.length ? meta.genres : featured.genres ?? [];
-                  const summary = meta?.summary || featured.summary;
-                  const hero = featured.heroUrl ?? meta?.heroUrl ?? featured.headerUrl ?? meta?.headerUrl;
+                {featuredSourceHero && (() => {
+                  const meta = artOverrides[featuredSourceHero.normalizedTitle];
+                  const displayTitle = meta?.canonicalTitle || featuredSourceHero.title;
+                  const developer = meta?.developer || featuredSourceHero.developer;
+                  const releaseYear = meta?.releaseYear ?? featuredSourceHero.releaseYear;
+                  const genres = meta?.genres?.length ? meta.genres : featuredSourceHero.genres ?? [];
+                  const summary = meta?.summary || featuredSourceHero.summary;
+                  const hero =
+                    meta?.heroUrl ?? featuredSourceHero.heroUrl ?? meta?.headerUrl ?? featuredSourceHero.headerUrl;
                   return (
-                    <div
-                      className="atlas-store-hero anim-in"
-                      onClick={() => setSelectedCard(featured)}
-                    >
+                    <div className="atlas-store-hero anim-in" onClick={() => setSelectedCard(featuredSourceHero)}>
                       {hero ? (
                         <img src={hero} alt={displayTitle} />
                       ) : (
@@ -441,17 +677,11 @@ export const SourcesPage: React.FC = () => {
                       <div className="atlas-store-hero-scrim" />
                       <div className="atlas-store-hero-body">
                         <span className="gd-eyebrow">
-                          {[developer, releaseYear ? String(releaseYear) : null, genres[0]].filter(Boolean).join(" · ") || "Featured in Store"}
+                          {[developer, releaseYear ? String(releaseYear) : null, genres[0]].filter(Boolean).join(" · ") || "Featured in Sources"}
                         </span>
                         <h2>{displayTitle}</h2>
                         <p style={{ display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-                          {summary ||
-                            [
-                              featured.sizeLabel,
-                              featured.sourceCount > 1 ? `${featured.sourceCount} sources` : featured.sourceNames[0],
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
+                          {summary || [featuredSourceHero.sizeLabel, featuredSourceHero.sourceNames[0]].filter(Boolean).join(" · ")}
                         </p>
                         <div style={{ display: "flex", gap: 10, marginTop: 6 }}>
                           <button
@@ -459,16 +689,16 @@ export const SourcesPage: React.FC = () => {
                             style={{ padding: "8px 16px" }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              setSelectedCard(featured);
+                              setSelectedCard(featuredSourceHero);
                             }}
                           >
-                            View Downloads
+                            View Downloads &amp; Info
                           </button>
                           <button
                             className="btn-subtle"
                             onClick={(e) => {
                               e.stopPropagation();
-                              void handleAddCardToLibrary({ ...featured, title: displayTitle });
+                              void handleAddCardToLibrary(featuredSourceHero, meta);
                             }}
                           >
                             + Add to Library
@@ -479,30 +709,26 @@ export const SourcesPage: React.FC = () => {
                   );
                 })()}
 
-                {/* Subtle source filter chips ONLY when 2+ feeds are active */}
                 {enabledSources.length > 1 && (
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
-                    <div className="filter-strip">
+                  <div className="filter-strip">
+                    <button
+                      className={`chip ${activeSourceId === null ? "active" : ""}`}
+                      onClick={() => setActiveSourceId(null)}
+                    >
+                      All ({storeTotal})
+                    </button>
+                    {enabledSources.map((src) => (
                       <button
-                        className={`chip ${activeSourceId === null ? "active" : ""}`}
-                        onClick={() => setActiveSourceId(null)}
+                        key={src.id}
+                        className={`chip ${activeSourceId === src.id ? "active" : ""}`}
+                        onClick={() => setActiveSourceId(src.id)}
                       >
-                        All ({storeTotal})
+                        {src.name}
                       </button>
-                      {enabledSources.map((src) => (
-                        <button
-                          key={src.id}
-                          className={`chip ${activeSourceId === src.id ? "active" : ""}`}
-                          onClick={() => setActiveSourceId(src.id)}
-                        >
-                          {src.name}
-                        </button>
-                      ))}
-                    </div>
+                    ))}
                   </div>
                 )}
 
-                {/* Spacious, uncluttered Store card grid */}
                 <div className="atlas-store-grid">
                   {storeGames.map((card) => {
                     const meta = artOverrides[card.normalizedTitle];
@@ -510,20 +736,13 @@ export const SourcesPage: React.FC = () => {
                     const developer = meta?.developer || card.developer;
                     const releaseYear = meta?.releaseYear ?? card.releaseYear;
                     const genres = meta?.genres?.length ? meta.genres : card.genres ?? [];
-                    const headerUrl = card.headerUrl ?? meta?.headerUrl ?? null;
+                    const headerUrl = meta?.headerUrl ?? card.headerUrl ?? null;
                     const subtitle =
-                      [
-                        developer,
-                        releaseYear ? String(releaseYear) : null,
-                        genres[0],
-                      ]
+                      [developer, releaseYear ? String(releaseYear) : null, genres[0]]
                         .filter(Boolean)
                         .slice(0, 2)
                         .join(" · ") ||
-                      [
-                        card.sizeLabel,
-                        card.sourceCount > 1 ? `${card.sourceCount} sources` : card.sourceNames[0],
-                      ]
+                      [card.sizeLabel, card.sourceCount > 1 ? `${card.sourceCount} sources` : card.sourceNames[0]]
                         .filter(Boolean)
                         .join(" · ");
 
@@ -559,7 +778,7 @@ export const SourcesPage: React.FC = () => {
                       disabled={storeLoading}
                       onClick={() => void loadStoreGrid(storeGames.length)}
                     >
-                      {storeLoading ? "Loading..." : `Load More (${storeTotal - storeGames.length} remaining)`}
+                      {storeLoading ? "Loading..." : `Show More (${storeTotal - storeGames.length} remaining)`}
                     </button>
                   </div>
                 )}
@@ -567,86 +786,11 @@ export const SourcesPage: React.FC = () => {
             )}
           </>
         )}
-
-        {/* MODE 2: STEAM CATALOG SEARCH */}
-        {mode === "steam" && !selectedCard && (
-          <>
-            {steamError && <div className="san-msg warn">{steamError}</div>}
-
-            {!query.trim() ? (
-              <div className="atlas-empty-box anim-in" style={{ marginTop: 24 }}>
-                <Search size={22} style={{ color: "var(--accent)" }} />
-                <strong style={{ fontSize: 15 }}>Search the Steam Catalog</strong>
-                <span style={{ fontSize: 12.5, color: "var(--fg-2)", maxWidth: 440 }}>
-                  Look up any game for official artwork and match downloads across your configured sources.
-                </span>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "center", marginTop: 4 }}>
-                  {["Hollow Knight", "Hades", "Celeste", "Balatro", "Elden Ring"].map((sample) => (
-                    <button key={sample} className="chip" onClick={() => setQuery(sample)}>
-                      {sample}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : steamLoading ? (
-              <div className="atlas-empty-box">
-                <RefreshCw size={18} style={{ color: "var(--accent)" }} />
-                <span style={{ fontSize: 12.5, color: "var(--fg-2)" }}>Searching for "{query}"...</span>
-              </div>
-            ) : steamResults.length === 0 ? (
-              <div className="atlas-empty-box">
-                <strong style={{ fontSize: 14 }}>No matches for "{query}"</strong>
-              </div>
-            ) : (
-              <div className="atlas-store-grid">
-                {steamResults.map((hit) => (
-                  <div key={hit.appId} className="atlas-steam-card">
-                    <div className="atlas-steam-art">
-                      <img src={hit.headerUrl} alt={hit.title} loading="lazy" />
-                      {hit.metascore && <span className="atlas-meta-badge">{hit.metascore}</span>}
-                    </div>
-                    <div style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 10, flex: 1 }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-                        <strong style={{ fontSize: 13.5, color: "var(--fg-1)" }}>{hit.title}</strong>
-                        {hit.priceLabel && <span className="mono" style={{ fontSize: 11.5, color: "var(--fg-3)" }}>{hit.priceLabel}</span>}
-                      </div>
-                      <div style={{ display: "flex", gap: 8, marginTop: "auto" }}>
-                        <button
-                          className="btn-accent"
-                          style={{ flex: 1, fontSize: 12, padding: "6px 10px" }}
-                          onClick={() =>
-                            setDownloadTarget({
-                              title: hit.title,
-                              steamAppId: hit.appId,
-                              coverUrl: hit.coverUrl,
-                              summary: hit.priceLabel ? `Steam Store (${hit.priceLabel})` : undefined,
-                            })
-                          }
-                        >
-                          Downloads
-                        </button>
-                        <button
-                          className="btn-subtle"
-                          style={{ fontSize: 12, padding: "6px 10px" }}
-                          onClick={() => void handleAddSteamGameToLibrary(hit)}
-                        >
-                          + Library
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </>
-        )}
       </div>
 
-      <DownloadOptionsModal
-        target={downloadTarget}
-        onClose={() => setDownloadTarget(null)}
-        onOpenAddFeed={() => openSettingsTab("sources")}
-      />
+      {downloadTarget && (
+        <DownloadOptionsModal target={downloadTarget} onClose={() => setDownloadTarget(null)} />
+      )}
     </div>
   );
 };

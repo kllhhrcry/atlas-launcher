@@ -66,6 +66,12 @@ fn game_row(
             accent_ink: gd.2.into(),
             ambient_rgb: gd.3.into(),
         },
+        screenshots: vec![],
+        review_percentage: None,
+        metacritic_score: None,
+        build_id: None,
+        platforms: vec![],
+        steam_deck_category: None,
     }
 }
 

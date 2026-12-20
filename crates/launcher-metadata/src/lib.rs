@@ -6,9 +6,12 @@ use providers::MetadataPatch;
 
 pub use artwork::{extract_palette_from_image_bytes, ArtworkCache, ThumbnailCache, COVER_THUMB_WIDTH};
 pub use providers::{
-    fetch_protondb_tier, fetch_steam_appdetails, fetch_steamgriddb_cover,
-    parse_protondb_summary_json, parse_steam_appdetails_json, parse_steam_storesearch_json,
-    pick_best_steam_match, search_steam_store_catalog, MetadataPatch as Patch, OptionalApiKeys,
+    fetch_complete_steam_metadata, fetch_protondb_tier, fetch_steam_appdetails,
+    fetch_steam_featured_catalog, fetch_steamcmd_pics, fetch_steamgriddb_cover,
+    generate_search_variations, parse_protondb_summary_json, parse_steam_appdetails_json,
+    parse_steam_featuredcategories_json, parse_steam_storesearch_json, parse_steamcmd_pics_json,
+    pick_best_steam_match, search_steam_best_match, search_steam_store_catalog,
+    MetadataPatch as Patch, OptionalApiKeys,
 };
 
 /// Merges metadata patches onto a `Game` in strict waterfall order:
@@ -52,6 +55,52 @@ pub fn merge_metadata_waterfall(
         if let Some(h) = &p.header_url {
             if !h.trim().is_empty() {
                 target.header_url = h.clone();
+            }
+        }
+        if let Some(c) = &p.cover_url {
+            if !c.trim().is_empty() {
+                target.cover_url = c.clone();
+            }
+        }
+        if let Some(hero) = &p.hero_url {
+            if !hero.trim().is_empty() {
+                target.hero_url = hero.clone();
+            }
+        }
+        if let Some(logo) = &p.logo_url {
+            if !logo.trim().is_empty() {
+                target.logo_url = logo.clone();
+            }
+        }
+        if let Some(shots) = &p.screenshots {
+            if !shots.is_empty() {
+                target.screenshots = shots.clone();
+            }
+        }
+        if let Some(rp) = p.review_percentage {
+            target.review_percentage = Some(rp);
+        }
+        if let Some(mc) = p.metacritic_score {
+            target.metacritic_score = Some(mc);
+        }
+        if let Some(bid) = &p.build_id {
+            if !bid.trim().is_empty() {
+                target.build_id = Some(bid.clone());
+            }
+        }
+        if let Some(plats) = &p.platforms {
+            if !plats.is_empty() {
+                target.platforms = plats.clone();
+            }
+        }
+        if let Some(sd) = &p.steam_deck_category {
+            if !sd.trim().is_empty() {
+                target.steam_deck_category = Some(sd.clone());
+            }
+        }
+        if let Some(ach) = p.achievements_total {
+            if ach > 0 {
+                target.achievements_total = ach;
             }
         }
     };
@@ -103,6 +152,12 @@ mod tests {
             logo_url: String::new(),
             header_url: String::new(),
             palette: GamePalette::default(),
+            screenshots: vec![],
+            review_percentage: None,
+            metacritic_score: None,
+            build_id: None,
+            platforms: vec![],
+            steam_deck_category: None,
         }
     }
 
@@ -219,5 +274,77 @@ mod tests {
         ];
         let best = pick_best_steam_match("Hollow Knight", &candidates).expect("best");
         assert_eq!(best.app_id, 367520);
+
+        let vars = generate_search_variations("Cyberpunk 2077: Ultimate Edition");
+        assert!(vars.iter().any(|v| v == "Cyberpunk 2077"));
+    }
+
+    #[test]
+    fn parses_steamcmd_pics_and_store_screenshots() {
+        let pics_raw = r#"{
+            "status": "success",
+            "data": {
+                "367520": {
+                    "common": {
+                        "name": "Hollow Knight",
+                        "type": "Game",
+                        "oslist": "windows,macos,linux",
+                        "review_percentage": "96",
+                        "metacritic_score": "87",
+                        "steam_release_date": "1487959200",
+                        "header_image": { "english": "3c348949/header.jpg" },
+                        "library_assets_full": {
+                            "library_capsule": { "image2x": { "english": "1eeb/library_capsule_2x.jpg" } },
+                            "library_hero": { "image2x": { "english": "0daf/library_hero_2x.jpg" } },
+                            "library_logo": { "image2x": { "english": "logo_2x.png" } }
+                        },
+                        "associations": {
+                            "0": { "name": "Team Cherry", "type": "developer" },
+                            "1": { "name": "Team Cherry", "type": "publisher" }
+                        },
+                        "steam_deck_compatibility": { "category": "3" }
+                    },
+                    "config": {
+                        "installdir": "Hollow Knight",
+                        "launch": {
+                            "0": { "executable": "hollow_knight.exe", "config": { "oslist": "windows" } },
+                            "2": { "executable": "hollow_knight.x86_64", "config": { "oslist": "linux" } }
+                        }
+                    },
+                    "depots": {
+                        "branches": { "public": { "buildid": "12345678" } },
+                        "367521": { "maxsize": "9000000000" }
+                    }
+                }
+            }
+        }"#;
+        let pics = parse_steamcmd_pics_json(367520, pics_raw).expect("pics parsed");
+        assert_eq!(pics.name.as_deref(), Some("Hollow Knight"));
+        assert_eq!(pics.developer.as_deref(), Some("Team Cherry"));
+        assert_eq!(pics.review_percentage, Some(96));
+        assert_eq!(pics.metacritic_score, Some(87));
+        assert_eq!(pics.build_id.as_deref(), Some("12345678"));
+        assert_eq!(pics.install_dir.as_deref(), Some("Hollow Knight"));
+        assert_eq!(pics.steam_deck_category.as_deref(), Some("Steam Deck Verified"));
+        assert_eq!(pics.launch_executables.len(), 2);
+        assert!(pics.hero_url.as_deref().unwrap().contains("0daf/library_hero_2x.jpg"));
+
+        let appdetails_raw = r#"{
+            "367520": {
+                "success": true,
+                "data": {
+                    "name": "Hollow Knight",
+                    "screenshots": [
+                        { "id": 0, "path_thumbnail": "https://cdn/s0_t.jpg", "path_full": "https://cdn/s0_f.jpg" }
+                    ],
+                    "achievements": { "total": 63 },
+                    "recommendations": { "total": 515000 }
+                }
+            }
+        }"#;
+        let patch = parse_steam_appdetails_json(367520, appdetails_raw).expect("store parsed");
+        assert_eq!(patch.screenshots.as_ref().map(|s| s.len()), Some(1));
+        assert_eq!(patch.achievements_total, Some(63));
+        assert_eq!(patch.recommendations, Some(515000));
     }
 }

@@ -83,6 +83,12 @@ impl ImportedGame {
             logo_url,
             header_url,
             palette: GamePalette::default(),
+            screenshots: vec![],
+            review_percentage: None,
+            metacritic_score: None,
+            build_id: None,
+            platforms: vec![],
+            steam_deck_category: None,
         }
     }
 }

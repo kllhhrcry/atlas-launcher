@@ -2,7 +2,7 @@ use launcher_boost::{BoostState, GameBooster};
 use launcher_db::{Database, GameLaunchConfig};
 use launcher_domain::{
     AppSettings, Game, GamePalette, SanitizedCss, SourceCatalogItem, SourceFeed, SteamCatalogMatch,
-    StoreGameCard, StoreGameMetadata, ThemeManifest,
+    SteamFeaturedSection, StoreGameCard, StoreGameMetadata, ThemeManifest,
 };
 use launcher_downloads::{
     Aria2RpcConfig, DownloadManager, TransferProtocol, TransferRequest, TransferSnapshot,
@@ -217,24 +217,52 @@ pub fn add_playtime_seconds(
 #[tauri::command]
 pub fn refresh_game_metadata(state: State<'_, AppState>, game_id: String) -> Result<Game, String> {
     let games = state.db.list_games().map_err(|e| e.to_string())?;
-    let game = games
+    let mut game = games
         .into_iter()
         .find(|g| g.id == game_id)
         .ok_or_else(|| format!("game '{game_id}' not found"))?;
 
+    let resolved_app_id = match game.steam_app_id {
+        Some(id) => Some(id),
+        None => launcher_metadata::search_steam_best_match(&game.title)
+            .ok()
+            .flatten()
+            .map(|m| m.app_id),
+    };
+
     let mut patches: Vec<MetadataPatch> = Vec::new();
     let mut custom_cover: Option<String> = None;
 
-    if let Some(app_id) = game.steam_app_id {
-        if let Ok(steam_patch) = launcher_metadata::fetch_steam_appdetails(app_id) {
-            patches.push(steam_patch);
-        }
-        if let Ok(tier) = launcher_metadata::fetch_protondb_tier(app_id) {
-            patches.push(MetadataPatch {
-                proton_tier: Some(tier),
-                ..Default::default()
-            });
-        }
+    if let Some(app_id) = resolved_app_id {
+        game.steam_app_id = Some(app_id);
+        let norm = launcher_sources::normalize_title(&game.title);
+        let bundle = launcher_metadata::fetch_complete_steam_metadata(app_id, &norm, Some(&game.title));
+        let _ = state.db.save_catalog_metadata_cache(&bundle);
+        patches.push(MetadataPatch {
+            title: bundle.canonical_title,
+            developer: bundle.developer,
+            publisher: bundle.publisher,
+            release_year: bundle.release_year,
+            summary: bundle.summary,
+            genres: (!bundle.genres.is_empty()).then_some(bundle.genres),
+            proton_tier: bundle.proton_tier,
+            header_url: bundle.header_url,
+            cover_url: bundle.cover_url,
+            hero_url: bundle.hero_url,
+            logo_url: bundle.logo_url,
+            metacritic_score: bundle.metascore.and_then(|s| s.parse::<u8>().ok()),
+            review_percentage: bundle.review_percentage,
+            recommendations: bundle.recommendations,
+            achievements_total: bundle.achievements_total,
+            price_label: bundle.price_label,
+            platforms: (!bundle.platforms.is_empty()).then_some(bundle.platforms),
+            screenshots: (!bundle.screenshots.is_empty()).then_some(bundle.screenshots),
+            build_id: bundle.build_id,
+            install_dir: bundle.install_dir,
+            steam_deck_category: bundle.steam_deck_category,
+            depot_size_bytes: bundle.depot_size_bytes,
+            launch_executables: (!bundle.launch_executables.is_empty()).then_some(bundle.launch_executables),
+        });
         if let Some(sgdb_key) = read_keyring_secret("steamgriddb_api_key") {
             if let Ok(Some(url)) = launcher_metadata::fetch_steamgriddb_cover(app_id, &sgdb_key) {
                 custom_cover = Some(url);
@@ -373,34 +401,49 @@ pub fn add_local_game(
         .map(|d| d.to_string_lossy().into_owned())
         .unwrap_or_default();
 
+    let norm = launcher_sources::normalize_title(&clean_title);
+    let enriched = fetch_and_cache_steam_metadata(&state.db, &norm, &clean_title, None);
+
     let game = Game {
         id: id.clone(),
         dedup_key: format!("local:{id}"),
-        title: clean_title,
-        steam_app_id: None,
-        developer: "Local".into(),
-        release_year: None,
-        summary: format!("Added manually from {parent_str}"),
-        genres: vec!["Local".into()],
+        title: enriched.canonical_title.unwrap_or(clean_title),
+        steam_app_id: enriched.steam_app_id,
+        developer: enriched.developer.unwrap_or_else(|| "Local".into()),
+        release_year: enriched.release_year,
+        summary: enriched
+            .summary
+            .unwrap_or_else(|| format!("Added manually from {parent_str}")),
+        genres: if enriched.genres.is_empty() {
+            vec!["Local".into()]
+        } else {
+            enriched.genres
+        },
         origin: "Local".into(),
         installed: true,
         favorite: false,
         hidden: false,
         playtime_seconds: 0,
         last_played_label: "Never".into(),
-        size_bytes: 0,
+        size_bytes: enriched.depot_size_bytes.unwrap_or(0),
         size_label: "Local".into(),
         achievements_unlocked: 0,
-        achievements_total: 0,
-        proton_tier: "Native".into(),
+        achievements_total: enriched.achievements_total.unwrap_or(0),
+        proton_tier: enriched.proton_tier.unwrap_or_else(|| "Native".into()),
         hltb_main: "-".into(),
         hltb_extras: "-".into(),
         hltb_complete: "-".into(),
-        cover_url: String::new(),
-        hero_url: String::new(),
-        logo_url: String::new(),
-        header_url: String::new(),
+        cover_url: enriched.cover_url.unwrap_or_default(),
+        hero_url: enriched.hero_url.unwrap_or_default(),
+        logo_url: enriched.logo_url.unwrap_or_default(),
+        header_url: enriched.header_url.unwrap_or_default(),
         palette: GamePalette::default(),
+        screenshots: enriched.screenshots,
+        review_percentage: enriched.review_percentage,
+        metacritic_score: enriched.metascore.and_then(|s| s.parse::<u8>().ok()),
+        build_id: enriched.build_id,
+        platforms: enriched.platforms,
+        steam_deck_category: enriched.steam_deck_category,
     };
 
     state.db.upsert_game(&game, 50).map_err(|e| e.to_string())?;
@@ -621,7 +664,9 @@ fn fetch_and_cache_steam_metadata(
     let clean_name = launcher_sources::clean_display_title(display_title);
 
     if let Ok(Some(cached)) = db.get_catalog_metadata_cache(&norm) {
-        if cached.canonical_title.is_some() || cached.steam_app_id.is_none() {
+        let has_full_pics = cached.steam_app_id.is_some()
+            && (!cached.screenshots.is_empty() || cached.build_id.is_some());
+        if has_full_pics || (cached.steam_app_id.is_none() && cached.canonical_title.is_some()) {
             return cached;
         }
     }
@@ -632,67 +677,62 @@ fn fetch_and_cache_steam_metadata(
         norm.as_str()
     };
 
-    let matched = if let Some(app_id) = known_steam_app_id {
-        let base = format!(
-            "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}"
-        );
-        Some(SteamCatalogMatch {
-            app_id,
-            title: clean_name.clone(),
-            tiny_image: String::new(),
-            cover_url: format!("{base}/library_600x900.jpg"),
-            hero_url: format!("{base}/library_hero.jpg"),
-            header_url: format!("{base}/header.jpg"),
-            logo_url: format!("{base}/logo.png"),
-            metascore: None,
-            price_label: None,
-        })
-    } else {
-        launcher_metadata::search_steam_store_catalog(search_q)
-            .ok()
-            .and_then(|hits| launcher_metadata::pick_best_steam_match(search_q, &hits).cloned())
-    };
-
-    if let Some(m) = matched {
-        let patch = launcher_metadata::fetch_steam_appdetails(m.app_id).ok();
-        let proton = launcher_metadata::fetch_protondb_tier(m.app_id).ok();
-
-        let meta = StoreGameMetadata {
-            normalized_title: norm.clone(),
-            canonical_title: patch
-                .as_ref()
-                .and_then(|p| p.title.clone())
-                .or(Some(m.title)),
-            steam_app_id: Some(m.app_id),
-            developer: patch.as_ref().and_then(|p| p.developer.clone()),
-            release_year: patch.as_ref().and_then(|p| p.release_year),
-            summary: patch.as_ref().and_then(|p| p.summary.clone()),
-            genres: patch
-                .as_ref()
-                .and_then(|p| p.genres.clone())
-                .unwrap_or_default(),
-            proton_tier: proton,
-            metascore: m.metascore,
-            cover_url: Some(m.cover_url),
-            header_url: patch
-                .as_ref()
-                .and_then(|p| p.header_url.clone())
-                .or(Some(m.header_url)),
-            hero_url: Some(m.hero_url),
-            logo_url: Some(m.logo_url),
+    let resolved_app_id: Result<Option<u32>, launcher_domain::LauncherError> =
+        if let Some(app_id) = known_steam_app_id {
+            Ok(Some(app_id))
+        } else {
+            launcher_metadata::search_steam_best_match(search_q).map(|m| m.map(|hit| hit.app_id))
         };
-        let _ = db.save_catalog_metadata_cache(&meta);
-        meta
-    } else {
-        // Cache cleaned title sentinel so non-Steam games don't repeatedly hit Steam Store.
-        let fallback = StoreGameMetadata {
-            normalized_title: norm.clone(),
+
+    match resolved_app_id {
+        Ok(Some(app_id)) => {
+            let meta =
+                launcher_metadata::fetch_complete_steam_metadata(app_id, &norm, Some(&clean_name));
+            let _ = db.save_catalog_metadata_cache(&meta);
+            meta
+        }
+        Ok(None) => {
+            // Only cache a negative sentinel when Steam genuinely responded with 0 matches
+            // (never cache transient HTTP 429/network failures).
+            let fallback = StoreGameMetadata {
+                normalized_title: norm,
+                canonical_title: Some(clean_name),
+                ..Default::default()
+            };
+            let _ = db.save_catalog_metadata_cache(&fallback);
+            fallback
+        }
+        Err(_) => StoreGameMetadata {
+            normalized_title: norm,
             canonical_title: Some(clean_name),
             ..Default::default()
-        };
-        let _ = db.save_catalog_metadata_cache(&fallback);
-        fallback
+        },
     }
+}
+
+#[tauri::command]
+pub fn fetch_steam_featured_catalog() -> Result<Vec<SteamFeaturedSection>, String> {
+    launcher_metadata::fetch_steam_featured_catalog().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn fetch_steam_game_details(
+    state: State<'_, AppState>,
+    app_id: u32,
+    fallback_title: Option<String>,
+) -> Result<StoreGameMetadata, String> {
+    let title_hint = fallback_title.as_deref().unwrap_or("");
+    let norm = if !title_hint.trim().is_empty() {
+        launcher_sources::normalize_title(title_hint)
+    } else {
+        format!("steam-{app_id}")
+    };
+    Ok(fetch_and_cache_steam_metadata(
+        &state.db,
+        &norm,
+        title_hint,
+        Some(app_id),
+    ))
 }
 
 #[tauri::command]
@@ -867,10 +907,10 @@ pub fn add_catalog_game_to_library(
         hidden: false,
         playtime_seconds: 0,
         last_played_label: "Never".into(),
-        size_bytes: size_bytes.unwrap_or(0),
+        size_bytes: size_bytes.or(enriched.depot_size_bytes).unwrap_or(0),
         size_label: size_label.unwrap_or_else(|| "Unknown".into()),
         achievements_unlocked: 0,
-        achievements_total: 0,
+        achievements_total: enriched.achievements_total.unwrap_or(0),
         proton_tier: enriched.proton_tier.unwrap_or_else(|| "Unrated".into()),
         hltb_main: "-".into(),
         hltb_extras: "-".into(),
@@ -880,6 +920,12 @@ pub fn add_catalog_game_to_library(
         logo_url: enriched.logo_url.unwrap_or_default(),
         header_url: enriched.header_url.unwrap_or_default(),
         palette: GamePalette::default(),
+        screenshots: enriched.screenshots,
+        review_percentage: enriched.review_percentage,
+        metacritic_score: enriched.metascore.and_then(|s| s.parse::<u8>().ok()),
+        build_id: enriched.build_id,
+        platforms: enriched.platforms,
+        steam_deck_category: enriched.steam_deck_category,
     };
     state.db.upsert_game(&game, 25).map_err(|e| e.to_string())?;
     Ok(game)

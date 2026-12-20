@@ -22,9 +22,11 @@ import {
 import { DownloadOptionsModal, type DownloadTarget } from "../components/DownloadOptionsModal";
 import { GamePropertiesModal } from "../components/GamePropertiesModal";
 import { PosterCard } from "../components/PosterCard";
+import { ScreenshotGallery } from "../components/ScreenshotGallery";
+import { SteamPicsStrip } from "../components/SteamPicsStrip";
 import { ipc } from "../lib/ipc";
 import { useLauncherStore } from "../stores/useLauncherStore";
-import type { Game } from "../types";
+import type { Game, ResolvedStoreArt } from "../types";
 
 export const LibraryPage: React.FC = () => {
   const games = useLauncherStore((s) => s.games);
@@ -44,7 +46,6 @@ export const LibraryPage: React.FC = () => {
   const scanLocalLibraries = useLauncherStore((s) => s.scanLocalLibraries);
   const scanCustomFolder = useLauncherStore((s) => s.scanCustomFolder);
   const addLocalGame = useLauncherStore((s) => s.addLocalGame);
-  const loadDemoLibrary = useLauncherStore((s) => s.loadDemoLibrary);
   const setRoute = useLauncherStore((s) => s.setRoute);
   const showToast = useLauncherStore((s) => s.showToast);
 
@@ -52,6 +53,27 @@ export const LibraryPage: React.FC = () => {
   const [sbQuery, setSbQuery] = useState("");
   const [propsGame, setPropsGame] = useState<Game | null>(null);
   const [dlTarget, setDlTarget] = useState<DownloadTarget | null>(null);
+  const [liveDetails, setLiveDetails] = useState<Record<string, ResolvedStoreArt>>({});
+
+  const selectedGame = games.find((x) => x.id === selectedGameId) ?? games[0] ?? null;
+
+  React.useEffect(() => {
+    if (!selectedGame || libraryHome || !selectedGame.steamAppId) return;
+    if (liveDetails[selectedGame.id]) return;
+    if ((selectedGame.screenshots?.length ?? 0) > 0 && selectedGame.buildId) return;
+    let active = true;
+    void ipc
+      .fetchSteamGameDetails(selectedGame.steamAppId, selectedGame.title)
+      .then((det) => {
+        if (active) setLiveDetails((prev) => ({ ...prev, [selectedGame.id]: det }));
+      })
+      .catch(() => {
+        // Non-fatal offline fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectedGame, libraryHome, liveDetails]);
 
   const handleScanCustomFolder = async () => {
     const folder = await ipc.pickFolder("Select Folder Containing Installed Games");
@@ -133,11 +155,11 @@ export const LibraryPage: React.FC = () => {
                 <span style={{ fontSize: 12, color: "var(--fg-3)" }}>Desktop pickers activate in Tauri runtime</span>
               )}
               <button
-                className="tb-btn"
-                style={{ fontSize: 12, color: "var(--fg-2)" }}
-                onClick={() => void loadDemoLibrary()}
+                className="btn-accent"
+                style={{ fontSize: 12.5, padding: "7px 14px" }}
+                onClick={() => setRoute("sources")}
               >
-                Explore with sample demo library
+                Browse Live Steam Store
               </button>
             </div>
           </div>
@@ -428,8 +450,40 @@ export const LibraryPage: React.FC = () => {
           <div className="col-stack">
             <div className="surface-block anim-in" style={{ ["--stagger" as string]: 1 }}>
               <h3 className="block-title">Activity &amp; Overview</h3>
-              <p style={{ margin: 0, color: "var(--fg-2)", lineHeight: 1.6 }}>{g.summary}</p>
+              <p style={{ margin: 0, color: "var(--fg-2)", lineHeight: 1.6 }}>
+                {liveDetails[g.id]?.summary || g.summary}
+              </p>
             </div>
+
+            {((g.screenshots?.length ?? 0) > 0 || (liveDetails[g.id]?.screenshots?.length ?? 0) > 0) && (
+              <div className="surface-block anim-in" style={{ ["--stagger" as string]: 2 }}>
+                <ScreenshotGallery
+                  screenshots={liveDetails[g.id]?.screenshots?.length ? liveDetails[g.id].screenshots : g.screenshots}
+                  title={g.title}
+                />
+              </div>
+            )}
+
+            {(g.steamAppId || liveDetails[g.id]) && (
+              <div className="surface-block anim-in" style={{ ["--stagger" as string]: 3 }}>
+                <h3 className="block-title">SteamCMD PICS &amp; Store Info</h3>
+                <SteamPicsStrip
+                  steamAppId={g.steamAppId}
+                  reviewPercentage={liveDetails[g.id]?.reviewPercentage ?? g.reviewPercentage}
+                  recommendations={liveDetails[g.id]?.recommendations}
+                  metascore={liveDetails[g.id]?.metascore ?? g.metacriticScore}
+                  steamDeckCategory={liveDetails[g.id]?.steamDeckCategory ?? g.steamDeckCategory}
+                  protonTier={liveDetails[g.id]?.protonTier ?? g.protonTier}
+                  platforms={liveDetails[g.id]?.platforms?.length ? liveDetails[g.id].platforms : g.platforms}
+                  buildId={liveDetails[g.id]?.buildId ?? g.buildId}
+                  installDir={liveDetails[g.id]?.installDir}
+                  depotSizeBytes={liveDetails[g.id]?.depotSizeBytes}
+                  achievementsTotal={liveDetails[g.id]?.achievementsTotal ?? g.achievementsTotal}
+                  publisher={liveDetails[g.id]?.publisher}
+                  launchExecutables={liveDetails[g.id]?.launchExecutables}
+                />
+              </div>
+            )}
           </div>
           <div className="col-stack">
             <div className="surface-block anim-in" style={{ ["--stagger" as string]: 2 }}>
